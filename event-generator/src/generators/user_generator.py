@@ -1,8 +1,6 @@
 import random
 from typing import Optional
-
 from src.models.user import User
-
 
 class UserGenerator:
     """Generate a pool of users for mobile application analytics."""
@@ -60,7 +58,6 @@ class UserGenerator:
     def generate_users(self) -> list[User]:
 
         self.users = []
-
         devices = list(self.device_distribution.keys())
         weights = list(self.device_distribution.values())
 
@@ -82,13 +79,15 @@ class UserGenerator:
         for user in self.users:
             if user.user_id == user_id:
                 return user
-
         return None
 
 
 class UserPool:
-    def __init__(self, users: Optional[list[User]] = None):
-
+    def __init__(
+        self,
+        users: Optional[list[User]] = None,
+        seed: Optional[int] = None,
+    ):
         self.users = list(users) if users is not None else []
 
         self.user_map = {
@@ -99,10 +98,12 @@ class UserPool:
         if len(self.user_map) != len(self.users):
             raise ValueError("Duplicate user IDs found.")
 
+        self.rng = random.Random(seed)
+
     def get_random_user(self) -> User:
         if not self.users:
             raise ValueError("UserPool is empty.")
-        return random.choice(self.users)
+        return self.rng.choice(self.users)
 
     def get_user(self, user_id: str) -> Optional[User]:
         return self.user_map.get(user_id)
