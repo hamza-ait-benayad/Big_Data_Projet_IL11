@@ -66,6 +66,22 @@ python -m src.ingestion.kafka_consumer
 
 ## Development
 
+### Target stack versions
+
+The initial data-engineering runtime targets the following pinned versions:
+
+| Component | Version / artifact |
+| --- | --- |
+| Kafka broker | `apache/kafka:4.4.0` |
+| Apache Spark | `3.5.10` |
+| Scala binary version | `2.12` |
+| Spark Structured Streaming Kafka connector | `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.10` |
+| Apache Hudi | `1.2.1` |
+| Hudi Spark bundle | `org.apache.hudi:hudi-spark3.5-bundle_2.12:1.2.1` |
+
+The Hadoop S3A connector version will be pinned with the Spark image: `hadoop-aws`
+must match the Hadoop libraries bundled with that image.
+
 ### Generating Events
 
 The event generator can produce synthetic events of various types:
