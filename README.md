@@ -45,8 +45,8 @@ does not already exist.
 Create the Kafka topic used by the project:
 
 ```powershell
-podman exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic evenements_app
-podman exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+podman compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic evenements_app
+podman compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
 ```
 
 To stop Kafka:

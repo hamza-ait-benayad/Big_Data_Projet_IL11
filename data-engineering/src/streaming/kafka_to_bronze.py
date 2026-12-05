@@ -42,7 +42,7 @@ def create_spark_session() -> SparkSession:
     )
 
 
-def start_bronze_ingestion(spark: SparkSession): None:
+def start_bronze_ingestion(spark: SparkSession) -> None:
     """Stream raw Kafka records to partitioned Parquet files in MinIO."""
     bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     topic = os.getenv("KAFKA_TOPIC", "evenements_app")
