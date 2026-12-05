@@ -23,15 +23,26 @@ A module for consuming and processing events from Kafka.
 
 ## Running the Project
 
-### Start Kafka with Podman
+### Start Kafka and MinIO with Podman
 
-Kafka runs in KRaft mode, so a separate Zookeeper service is not needed. Start the broker:
+Copy the local environment template first. The real `.env` file is ignored by Git:
 
 ```powershell
-podman compose up -d kafka
+Copy-Item .env.example .env
 ```
 
-Kafka is exposed on `localhost:9092`. To confirm it is ready, create a test topic:
+Kafka runs in KRaft mode, so a separate Zookeeper service is not needed. Start Kafka and MinIO:
+
+```powershell
+podman compose up -d kafka minio-init
+```
+
+Kafka is available at `localhost:9092` from Windows and at `kafka:19092` from other
+Compose services. MinIO's S3 API is available at `localhost:9000`, and its console at
+`http://localhost:9001`. The `minio-init` service creates the `datalake` bucket if it
+does not already exist.
+
+Create the Kafka topic used by the project:
 
 ```powershell
 podman exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic evenements_app
@@ -45,6 +56,10 @@ podman compose down
 ```
 
 With Docker, replace `podman` with `docker` in these commands.
+
+The upstream MinIO Community repository is archived. This local development setup uses
+Chainguard's packaged MinIO image; keep it limited to synthetic project data and review
+the image source/version before using it outside this coursework.
 
 ### Running the Event Generator
 
