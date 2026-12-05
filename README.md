@@ -70,14 +70,18 @@ cd event-generator
 python src\generators\event_generator.py
 ```
 
-### Running the Data Ingestion
+### Running Spark ingestion to Bronze
 
-The Kafka consumer is currently a placeholder and does not consume messages yet:
+Build and start the Spark streaming job after copying `.env.example` to `.env`:
 
 ```powershell
-cd data-engineering
-python -m src.ingestion.kafka_consumer
+podman compose up --build data-engineering
 ```
+
+The service waits for Kafka and the MinIO bucket, reads `evenements_app`, and writes raw
+records to `s3a://datalake/bronze/events`. Spark downloads the pinned connector JARs from
+Maven Central on startup, so the first launch needs internet access. This first version
+runs Spark in local mode on one machine. Stop the foreground job with `Ctrl+C`.
 
 ## Development
 
@@ -88,14 +92,15 @@ The initial data-engineering runtime targets the following pinned versions:
 | Component | Version / artifact |
 | --- | --- |
 | Kafka broker | `apache/kafka:4.4.0` |
-| Apache Spark | `3.5.10` |
+| Apache Spark image | `apache/spark:3.5.10-scala2.12-java17-python3-ubuntu` |
 | Scala binary version | `2.12` |
 | Spark Structured Streaming Kafka connector | `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.10` |
+| Hadoop S3A connector | `org.apache.hadoop:hadoop-aws:3.3.4` |
 | Apache Hudi | `1.2.1` |
 | Hudi Spark bundle | `org.apache.hudi:hudi-spark3.5-bundle_2.12:1.2.1` |
 
-The Hadoop S3A connector version will be pinned with the Spark image: `hadoop-aws`
-must match the Hadoop libraries bundled with that image.
+Spark 3.5.x uses Hadoop 3.3.4 in this runtime; keep `hadoop-aws` on the same version as
+the Hadoop libraries bundled with Spark.
 
 ### Generating Events
 

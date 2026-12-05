@@ -17,6 +17,12 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:19092", "--list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   minio-data-permissions:
     image: busybox:1.37.0
@@ -62,18 +68,26 @@ services:
     build: ./event-generator
     container_name: event-generator
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
 
   data-engineering:
-    build: ./data-engineering
+    build:
+      context: ./data-engineering
+      dockerfile: Dockerfile
     container_name: data-engineering
     depends_on:
       kafka:
-        condition: service_started
+        condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[*]
+      - /opt/spark/work-dir/src/streaming/kafka_to_bronze.py
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       KAFKA_TOPIC: evenements_app
