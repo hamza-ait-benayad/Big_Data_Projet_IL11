@@ -18,33 +18,48 @@ A module for consuming and processing events from Kafka.
 
 ## Prerequisites
 
-- Docker and Docker Compose
+- Podman with `podman compose` (or Docker with `docker compose`)
 - Python 3.8+
 
 ## Running the Project
 
-### Using Docker Compose
+### Start Kafka with Podman
 
-Start the infrastructure (Zookeeper and Kafka):
+Kafka runs in KRaft mode, so a separate Zookeeper service is not needed. Start the broker:
 
-```bash
-docker-compose up -d
+```powershell
+podman compose up -d kafka
 ```
 
-This will start:
-- Zookeeper on port 2181
-- Kafka on port 9092
+Kafka is exposed on `localhost:9092`. To confirm it is ready, create a test topic:
+
+```powershell
+podman exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic evenements_app
+podman exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+```
+
+To stop Kafka:
+
+```powershell
+podman compose down
+```
+
+With Docker, replace `podman` with `docker` in these commands.
 
 ### Running the Event Generator
 
-```bash
+To print one sample event (this does not publish to Kafka yet):
+
+```powershell
 cd event-generator
-python -m src.main
+python src\generators\event_generator.py
 ```
 
 ### Running the Data Ingestion
 
-```bash
+The Kafka consumer is currently a placeholder and does not consume messages yet:
+
+```powershell
 cd data-engineering
 python -m src.ingestion.kafka_consumer
 ```
@@ -62,5 +77,5 @@ The event generator can produce synthetic events of various types:
 
 ### Consuming Events
 
-The Kafka consumer reads events from the `events` topic and can be extended
-to process them according to the data engineering requirements.
+The consumer implementation is still pending. Likewise, the event generator currently
+creates events locally; connecting it to Kafka is future work.
