@@ -185,25 +185,6 @@ The standard event format follows this JSON schema:
 }
 ```
 
-## Student Responsibilities
-
-### Student 1 - Event Generator
-- Generates synthetic mobile events with user, event type, and device information
-- Produces events to Kafka topic
-- Handles event schema validation
-
-### Student 2 - Data Engineering
-- **Bronze Layer**: Ingest raw events from Kafka, write to persistent storage (HDFS/S3)
-- **Silver Layer**: Clean and transform raw events, deduplication, basic enrichment
-- **Gold Layer**: Aggregated analytics (DAU, MAU, retention, sessions)
-- Uses Apache Spark and Hudi for incremental processing
-
-### Student 3 - Analytics
-- **Churn Prediction**: Train machine learning models to predict user churn
-- **Airflow Orchestration**: DAGs for ETL pipelines and model training
-- **SQL Queries**: DAU, MAU, retention analysis queries
-- **Dashboards**: Visualizations in Superset
-
 ## Getting Started
 
 ### Prerequisites
@@ -213,14 +194,35 @@ The standard event format follows this JSON schema:
 - Apache Spark (for data-engineering components)
 - Apache Airflow (for orchestration)
 
+### Important Note on Kafka Version
+
+For consistency across all three team members (Student 1, 2, and 3), pin a specific Kafka version rather than using `latest`. The project uses `apache/kafka:3.5.0` - all team members should use the same version to avoid compatibility issues with topics, consumer groups, and API differences.
+
 ### Installation
 
 1. Clone the repository
 2. Copy `.env.example` to `.env` and configure settings
 3. Start infrastructure:
-   ```bash
-   docker-compose up -d
-   ```
+
+```bash
+docker-compose up -d
+```
+
+This will start:
+- Kafka on port 9092 (using KRaft mode - no Zookeeper needed)
+
+### Important: localhost vs Docker containers
+
+Since your project uses Docker Compose, remember:
+
+- Python running directly on host/WSL: `localhost:9092`
+- Python running inside a Docker container: `kafka:9092`
+
+For example, your Python producer inside Docker should connect to:
+
+```python
+bootstrap_servers="kafka:9092"
+```
 
 ### Running Components
 
@@ -260,7 +262,13 @@ airflow dags trigger mobile_analytics_dag
 4. **Aggregation**: Student 2's gold layer computes metrics
 5. **Analysis**: Student 3 uses aggregated data for models/queries
 
-### Testing
+## KRaft Mode Note
+
+The Docker Compose configuration has been updated to use Apache Kafka in KRaft (Kafka Raft) mode, which eliminates the need for a separate Zookeeper service. Kafka now stores its metadata in its own internal Raft cluster. This simplifies the infrastructure and is the recommended mode for new Kafka deployments.
+
+The `KAFKA_PROCESS_ROLES=broker`, `KAFKA_CLUSTER_ID`, and `KAFKA_NODE_ID` environment variables in `docker-compose.yml` enable KRaft mode. The `KAFKA_ZOOKEEPER_CONNECT` variable has been removed.
+
+## Testing
 
 - Unit tests located in each module's `tests/` directory
 - Integration tests in `tests/integration/`
