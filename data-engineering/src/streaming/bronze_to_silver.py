@@ -1,4 +1,4 @@
-"""Clean Bronze events into the Silver Hudi table."""
+"""Process Bronze events into Silver and Gold Hudi tables."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from pyspark.sql.types import (
 from pyspark.sql.window import Window
 
 from kafka_to_bronze import create_spark_session
+from silver_to_gold import refresh_gold_snapshot
 
 EVENT_TYPES = ("click", "view", "purchase", "signup", "login")
 
@@ -179,20 +180,24 @@ def _write_silver_batch(
 def process_bronze_batch(
     bronze_batch: DataFrame,
     _batch_id: int,
+    spark: SparkSession,
     silver_path: str,
+    gold_path: str,
 ) -> None:
-    """Upsert one Bronze microbatch into Silver."""
+    """Upsert one Bronze microbatch, then refresh Gold from committed Silver."""
     _write_silver_batch(bronze_batch, silver_path)
+    refresh_gold_snapshot(spark, silver_path, gold_path)
 
 
 def start_silver_processing(spark: SparkSession) -> None:
-    """Consume Bronze Parquet files and maintain the Silver Hudi table."""
+    """Consume Bronze Parquet files and maintain the Silver and Gold Hudi tables."""
     bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
     checkpoint_path = os.getenv(
         "SILVER_CHECKPOINT_PATH",
         "s3a://datalake/checkpoints/bronze-to-silver",
     )
     silver_path = os.getenv("SILVER_PATH", "s3a://datalake/silver/events")
+    gold_path = os.getenv("GOLD_PATH", "s3a://datalake/gold/daily-event-metrics")
 
     bronze_stream = (
         spark.readStream.format("parquet")
@@ -203,7 +208,13 @@ def start_silver_processing(spark: SparkSession) -> None:
 
     query = (
         bronze_stream.writeStream.foreachBatch(
-            lambda batch, batch_id: process_bronze_batch(batch, batch_id, silver_path)
+            lambda batch, batch_id: process_bronze_batch(
+                batch,
+                batch_id,
+                spark,
+                silver_path,
+                gold_path,
+            )
         )
         .option("checkpointLocation", checkpoint_path)
         .start()

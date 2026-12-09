@@ -16,6 +16,7 @@ A module for consuming and processing events from Kafka.
 
 - `src/streaming/kafka_to_bronze.py` - Spark Structured Streaming ingestion into Bronze
 - `src/streaming/bronze_to_silver.py` - Bronze parsing and Silver Hudi upserts
+- `src/streaming/silver_to_gold.py` - Daily analytical metrics in Gold Hudi
 
 ## Prerequisites
 
@@ -71,12 +72,12 @@ cd event-generator
 python src\generators\event_generator.py
 ```
 
-### Running Bronze and Silver
+### Running Bronze, Silver, and Gold
 
 Build and start the Spark streaming jobs after copying `.env.example` to `.env`:
 
 ```powershell
-podman compose up --build data-engineering silver
+podman compose up --build data-engineering silver-gold
 ```
 
 The Bronze service reads `evenements_app` and stores the original Kafka payload and
@@ -85,8 +86,12 @@ reads Bronze Parquet incrementally, parses and normalizes event fields, and upse
 records into the Hudi table at
 `s3a://datalake/silver/events`.
 Malformed or unsupported events are retained in Silver with `is_valid=false` for
-inspection. Separate checkpoints under `s3a://datalake/checkpoints/` allow the two
-streaming jobs to resume independently.
+inspection. After each Silver commit, Gold is rebuilt from the valid Silver snapshot
+and written to `s3a://datalake/gold/daily-event-metrics`. Metrics include event counts,
+unique users and sessions, purchase counts and amounts, and average view duration,
+grouped by event date, event type, and currency. Separate checkpoints under
+`s3a://datalake/checkpoints/` allow Bronze and the Silver/Gold processor to resume
+independently.
 
 Both jobs run Spark in local mode on one machine. Spark downloads the pinned connector
 JARs from Maven Central on startup, so the first launch needs internet access. Stop

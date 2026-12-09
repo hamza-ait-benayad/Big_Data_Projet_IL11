@@ -91,7 +91,7 @@ services:
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       BRONZE_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/kafka-to-bronze
 
-  silver:
+  silver-gold:
     build:
       context: ./data-engineering
       dockerfile: Dockerfile
@@ -114,6 +114,7 @@ services:
       MINIO_SECURE: "false"
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      GOLD_PATH: s3a://${MINIO_BUCKET:-datalake}/gold/daily-event-metrics
       SILVER_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/bronze-to-silver
 
 volumes:
