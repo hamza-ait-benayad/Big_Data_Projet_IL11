@@ -20,7 +20,7 @@ def _required_env(name: str) -> str:
     return value
 
 
-def create_spark_session() -> SparkSession:
+def create_spark_session(app_name: str = "kafka-to-bronze") -> SparkSession:
     """Build a Spark session configured to access MinIO through S3A."""
     endpoint = _required_env("MINIO_ENDPOINT")
     access_key = _required_env("MINIO_ACCESS_KEY")
@@ -28,7 +28,7 @@ def create_spark_session() -> SparkSession:
     ssl_enabled = os.getenv("MINIO_SECURE", "false").lower() == "true"
 
     return (
-        SparkSession.builder.appName("kafka-to-bronze")
+        SparkSession.builder.appName(app_name)
         .config("spark.hadoop.fs.s3a.endpoint", endpoint)
         .config("spark.hadoop.fs.s3a.access.key", access_key)
         .config("spark.hadoop.fs.s3a.secret.key", secret_key)

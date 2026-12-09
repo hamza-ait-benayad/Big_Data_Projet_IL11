@@ -1,0 +1,223 @@
+"""Clean Bronze events into the Silver Hudi table."""
+
+from __future__ import annotations
+
+import os
+
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    DoubleType,
+    IntegerType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
+from pyspark.sql.window import Window
+
+from kafka_to_bronze import create_spark_session
+
+EVENT_TYPES = ("click", "view", "purchase", "signup", "login")
+
+BRONZE_SCHEMA = StructType(
+    [
+        StructField("raw_event", StringType()),
+        StructField("kafka_key", StringType()),
+        StructField("kafka_topic", StringType()),
+        StructField("kafka_partition", IntegerType()),
+        StructField("kafka_offset", LongType()),
+        StructField("kafka_timestamp", TimestampType()),
+        StructField("ingested_at", TimestampType()),
+    ]
+)
+
+EVENT_SCHEMA = StructType(
+    [
+        StructField("event_id", StringType()),
+        StructField("event_type", StringType()),
+        StructField("timestamp", StringType()),
+        StructField(
+            "properties",
+            StructType(
+                [
+                    StructField("user_id", StringType()),
+                    StructField("session_id", StringType()),
+                    StructField("page_url", StringType()),
+                    StructField("element", StringType()),
+                    StructField("duration", IntegerType()),
+                    StructField("product_id", StringType()),
+                    StructField("amount", DoubleType()),
+                    StructField("currency", StringType()),
+                    StructField("method", StringType()),
+                ]
+            ),
+        ),
+    ]
+)
+
+
+def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
+    """Parse and normalize events while retaining invalid records for audit."""
+    parsed = bronze_batch.withColumn("_event", F.from_json("raw_event", EVENT_SCHEMA))
+    normalized = parsed.select(
+        F.trim(F.col("_event.event_id")).alias("event_id"),
+        F.lower(F.trim(F.col("_event.event_type"))).alias("event_type"),
+        F.to_timestamp(F.col("_event.timestamp")).alias("event_timestamp"),
+        F.col("_event.properties.user_id").alias("property_user_id"),
+        F.col("_event.properties.session_id").alias("property_session_id"),
+        F.col("_event.properties.page_url").alias("property_page_url"),
+        F.col("_event.properties.element").alias("property_element"),
+        F.col("_event.properties.duration").alias("property_duration"),
+        F.col("_event.properties.product_id").alias("property_product_id"),
+        F.col("_event.properties.amount").alias("property_amount"),
+        F.upper(F.trim(F.col("_event.properties.currency"))).alias("property_currency"),
+        F.col("_event.properties.method").alias("property_method"),
+        F.col("raw_event"),
+        F.col("kafka_key"),
+        F.col("kafka_topic"),
+        F.col("kafka_partition"),
+        F.col("kafka_offset"),
+        F.col("kafka_timestamp"),
+        F.col("ingested_at"),
+        F.col("ingestion_date"),
+        F.col("_event").isNotNull().alias("_json_parsed"),
+    )
+
+    required_fields_valid = (
+        F.col("_json_parsed")
+        & F.col("event_id").isNotNull()
+        & (F.length("event_id") > 0)
+        & F.col("event_type").isin(*EVENT_TYPES)
+        & F.col("event_timestamp").isNotNull()
+    )
+    purchase_fields_valid = (
+        (F.col("event_type") != "purchase")
+        | (
+            F.col("property_amount").isNotNull()
+            & (F.col("property_amount") >= 0)
+            & F.col("property_currency").isNotNull()
+            & (F.length("property_currency") > 0)
+        )
+    )
+    normalized = normalized.withColumn(
+        "is_valid",
+        F.coalesce(required_fields_valid & purchase_fields_valid, F.lit(False)),
+    ).withColumn(
+        "event_date",
+        F.coalesce(
+            F.to_date("event_timestamp"),
+            F.col("ingestion_date"),
+            F.to_date("ingested_at"),
+        ),
+    )
+
+    record_key = F.when(F.col("is_valid"), F.col("event_id")).otherwise(
+        F.concat_ws(
+            "-",
+            F.lit("invalid"),
+            F.col("kafka_topic"),
+            F.col("kafka_partition").cast("string"),
+            F.col("kafka_offset").cast("string"),
+        )
+    )
+    return normalized.withColumn("_record_key", record_key).drop("_json_parsed")
+
+
+def _hudi_options(
+    table_name: str,
+    record_key: str,
+    precombine_field: str,
+    partition_field: str,
+    operation: str = "upsert",
+) -> dict[str, str]:
+    return {
+        "hoodie.table.name": table_name,
+        "hoodie.datasource.write.table.type": "COPY_ON_WRITE",
+        "hoodie.datasource.write.operation": operation,
+        "hoodie.index.type": "GLOBAL_BLOOM",
+        "hoodie.datasource.write.recordkey.field": record_key,
+        "hoodie.datasource.write.precombine.field": precombine_field,
+        "hoodie.datasource.write.partitionpath.field": partition_field,
+        "hoodie.datasource.write.keygenerator.class": "org.apache.hudi.keygen.SimpleKeyGenerator",
+        "hoodie.datasource.write.hive_style_partitioning": "true",
+    }
+
+
+def _write_hudi(
+    batch: DataFrame,
+    path: str,
+    options: dict[str, str],
+) -> None:
+    batch.write.format("hudi").options(**options).mode("append").save(path)
+
+
+def _write_silver_batch(
+    bronze_batch: DataFrame,
+    silver_path: str,
+) -> None:
+    silver_records = normalize_bronze_batch(bronze_batch)
+    window = Window.partitionBy("_record_key").orderBy(
+        F.col("ingested_at").desc(),
+        F.col("kafka_timestamp").desc(),
+        F.col("kafka_partition").desc(),
+        F.col("kafka_offset").desc(),
+    )
+    silver_records = (
+        silver_records.withColumn("_row_number", F.row_number().over(window))
+        .filter(F.col("_row_number") == 1)
+        .drop("_row_number")
+    )
+    _write_hudi(
+        silver_records,
+        silver_path,
+        _hudi_options("silver_events", "_record_key", "ingested_at", "event_date"),
+    )
+
+
+def process_bronze_batch(
+    bronze_batch: DataFrame,
+    _batch_id: int,
+    silver_path: str,
+) -> None:
+    """Upsert one Bronze microbatch into Silver."""
+    _write_silver_batch(bronze_batch, silver_path)
+
+
+def start_silver_processing(spark: SparkSession) -> None:
+    """Consume Bronze Parquet files and maintain the Silver Hudi table."""
+    bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
+    checkpoint_path = os.getenv(
+        "SILVER_CHECKPOINT_PATH",
+        "s3a://datalake/checkpoints/bronze-to-silver",
+    )
+    silver_path = os.getenv("SILVER_PATH", "s3a://datalake/silver/events")
+
+    bronze_stream = (
+        spark.readStream.format("parquet")
+        .schema(BRONZE_SCHEMA)
+        .option("maxFilesPerTrigger", os.getenv("BRONZE_MAX_FILES_PER_TRIGGER", "1000"))
+        .load(bronze_path)
+    )
+
+    query = (
+        bronze_stream.writeStream.foreachBatch(
+            lambda batch, batch_id: process_bronze_batch(batch, batch_id, silver_path)
+        )
+        .option("checkpointLocation", checkpoint_path)
+        .start()
+    )
+    query.awaitTermination()
+
+
+def main() -> None:
+    spark = create_spark_session("bronze-to-silver")
+    try:
+        start_silver_processing(spark)
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    main()
