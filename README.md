@@ -14,7 +14,8 @@ A module for generating synthetic events and publishing them to Kafka.
 ### data-engineering/
 A module for consuming and processing events from Kafka.
 
-- `src/ingestion/kafka_consumer.py` - Kafka consumer for event ingestion
+- `src/streaming/kafka_to_bronze.py` - Spark Structured Streaming ingestion into Bronze
+- `src/streaming/bronze_to_silver.py` - Bronze parsing and Silver Hudi upserts
 
 ## Prerequisites
 
@@ -70,18 +71,26 @@ cd event-generator
 python src\generators\event_generator.py
 ```
 
-### Running Spark ingestion to Bronze
+### Running Bronze and Silver
 
-Build and start the Spark streaming job after copying `.env.example` to `.env`:
+Build and start the Spark streaming jobs after copying `.env.example` to `.env`:
 
 ```powershell
-podman compose up --build data-engineering
+podman compose up --build data-engineering silver
 ```
 
-The service waits for Kafka and the MinIO bucket, reads `evenements_app`, and writes raw
-records to `s3a://datalake/bronze/events`. Spark downloads the pinned connector JARs from
-Maven Central on startup, so the first launch needs internet access. This first version
-runs Spark in local mode on one machine. Stop the foreground job with `Ctrl+C`.
+The Bronze service reads `evenements_app` and stores the original Kafka payload and
+broker coordinates as partitioned Parquet at `s3a://datalake/bronze/events`. Silver
+reads Bronze Parquet incrementally, parses and normalizes event fields, and upserts
+records into the Hudi table at
+`s3a://datalake/silver/events`.
+Malformed or unsupported events are retained in Silver with `is_valid=false` for
+inspection. Separate checkpoints under `s3a://datalake/checkpoints/` allow the two
+streaming jobs to resume independently.
+
+Both jobs run Spark in local mode on one machine. Spark downloads the pinned connector
+JARs from Maven Central on startup, so the first launch needs internet access. Stop
+each foreground job with `Ctrl+C`.
 
 ## Development
 
@@ -111,7 +120,9 @@ The event generator can produce synthetic events of various types:
 - `signup` - User signup
 - `login` - User login
 
-### Consuming Events
+### Bronze and Silver consistency
 
-The consumer implementation is still pending. Likewise, the event generator currently
-creates events locally; connecting it to Kafka is future work.
+Silver uses the event ID as its Hudi key for valid events and the Kafka topic/partition/
+offset for invalid events. This makes Kafka replays idempotent while preserving malformed
+records. The Bronze layer retains raw payloads and Kafka coordinates so Silver records
+can be traced back to their source messages.

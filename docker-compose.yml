@@ -91,5 +91,30 @@ services:
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       BRONZE_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/kafka-to-bronze
 
+  silver:
+    build:
+      context: ./data-engineering
+      dockerfile: Dockerfile
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      data-engineering:
+        condition: service_started
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[*]
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - /opt/spark/work-dir/src/streaming/bronze_to_silver.py
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      SILVER_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/bronze-to-silver
+
 volumes:
   minio_data:
