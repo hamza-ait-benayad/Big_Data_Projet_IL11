@@ -1,21 +1,59 @@
-# Python bytecode and caches
+# ---- Python ----
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
 .pytest_cache/
+.mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
 
-# Local Python environments
+# ---- Virtual environments ----
 .venv/
 venv/
 env/
+ENV/
 
-# Local environment variables and secrets
+# ---- Environment / secrets ----
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
-# Local Spark artifacts
-metastore_db/
+# ---- IDEs / editors ----
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Logs ----
+*.log
+logs/
+
+# ---- Jupyter ----
+.ipynb_checkpoints/
+
+# ---- Spark / Hudi / Kafka local artifacts ----
 spark-warehouse/
+metastore_db/
 derby.log
+.checkpoint/
+.hoodie/
+kafka-data/
+kafka-logs/
+*.tmp

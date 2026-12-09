@@ -59,11 +59,16 @@ services:
 
   event-generator:
     build: ./event-generator
+    container_name: event-generator
     depends_on:
       kafka:
         condition: service_healthy
+    restart: on-failure
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      NUM_USERS: 100
+      EVENTS_PER_SECOND: 5
+      TOTAL_EVENTS: 0  
 
   data-engineering:
     build:

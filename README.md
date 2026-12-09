@@ -1,133 +1,98 @@
-# Big Data Project - IL11
+# Mobile Analytics Platform
 
-This repository contains the infrastructure for a big data pipeline involving event generation and data ingestion.
+This project generates synthetic mobile app events, publishes them to Kafka, and processes them with Spark Structured Streaming. MinIO stores raw Bronze events, normalized Silver events, and daily Gold metrics.
 
-## Project Structure
+## Repository Structure
 
-### event-generator/
-A module for generating synthetic events and publishing them to Kafka.
+| Path | Contents |
+| --- | --- |
+| `event-generator/src/` | Synthetic users and events, event models, Kafka producer, and the `src.main` entry point |
+| `event-generator/schemas/` | JSON schema for the generator's Kafka payload |
+| `event-generator/tests/` | Python unit tests for the generator, models, producer, and entry point |
+| `data-engineering/src/streaming/` | Kafka-to-Bronze, Bronze-to-Silver, and Silver-to-Gold processing |
+| `data-engineering/src/ingestion/` | Kafka consumer stub |
+| `data-engineering/conf/` | Spark connector and Hudi settings |
+| `docker-compose.yml` | Local Kafka, MinIO, generator, and Spark services |
+| `.github/workflows/` | Ruff, Bandit, CodeQL, Gitleaks, and Trivy checks |
 
-- `src/generators/event_generator.py` - Event generation logic
-- `src/kafka/producer.py` - Kafka producer for publishing events
-- `src/main.py` - Main entry point
+## Run Locally
 
-### data-engineering/
-A module for consuming and processing events from Kafka.
+Use Docker with Docker Compose, or substitute `podman compose` if you use Podman. Run the Compose commands from the repository root. The first Spark launch needs access to Maven Central to download its configured connectors.
 
-- `src/streaming/kafka_to_bronze.py` - Spark Structured Streaming ingestion into Bronze
-- `src/streaming/bronze_to_silver.py` - Bronze parsing and Silver Hudi upserts
-- `src/streaming/silver_to_gold.py` - Daily analytical metrics in Gold Hudi
+### Start Kafka and the Pipeline
 
-## Prerequisites
-
-- Podman with `podman compose` (or Docker with `docker compose`)
-- Python 3.8+
-
-## Running the Project
-
-### Start Kafka and MinIO with Podman
-
-Copy the local environment template first. The real `.env` file is ignored by Git:
+If you do not already have a local `.env`, create it with PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Kafka runs in KRaft mode, so a separate Zookeeper service is not needed. Start Kafka and MinIO:
+Set local MinIO credentials in `.env` and keep it out of Git. Start Kafka and initialize the MinIO bucket. Once `docker compose ps` shows that Kafka is healthy, create the shared topic and start the Spark jobs.
 
 ```powershell
-podman compose up -d kafka minio-init
+docker compose up -d kafka minio-init
+docker compose ps
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic evenements_app
+docker compose up -d --build data-engineering silver-gold
 ```
 
-Kafka is available at `localhost:9092` from Windows and at `kafka:19092` from other
-Compose services. MinIO's S3 API is available at `localhost:9000`, and its console at
-`http://localhost:9001`. The `minio-init` service creates the `datalake` bucket if it
-does not already exist.
+Kafka uses KRaft and is reachable at `localhost:9092` from the host by default, or at `kafka:19092` from other Compose services. The MinIO API is at `http://localhost:9000` and its console is at `http://localhost:9001`.
 
-Create the Kafka topic used by the project:
+### Generate Events
+
+Build the generator and publish a finite batch. The override uses Kafka's internal listener because the current generator service sets `kafka:9092`, which advertises a host address.
 
 ```powershell
-podman compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic evenements_app
-podman compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+docker compose build event-generator
+docker compose run --rm --no-deps -e KAFKA_BOOTSTRAP_SERVERS=kafka:19092 -e TOTAL_EVENTS=25 event-generator
 ```
 
-To stop Kafka:
+The generator defaults to 100 users and 5 events per second. Set `NUM_USERS` and `EVENTS_PER_SECOND` to change those settings, or set an integer `SEED` to reproduce random choices. `TOTAL_EVENTS=0` runs continuously.
+
+For a host run, use Python 3.11 to match the generator container. Run these commands from the repository root and substitute your configured port if you changed `KAFKA_EXTERNAL_PORT`:
 
 ```powershell
-podman compose down
+Push-Location event-generator
+python -m pip install -r requirements.txt
+$env:KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
+$env:TOTAL_EVENTS = "25"
+python -m src.main
+Pop-Location
 ```
 
-With Docker, replace `podman` with `docker` in these commands.
+### Check the Pipeline
 
-The upstream MinIO Community repository is archived. This local development setup uses
-Chainguard's packaged MinIO image; keep it limited to synthetic project data and review
-the image source/version before using it outside this coursework.
+The [generator schema](event-generator/schemas/event_schema.json) defines a flat payload with `event_id`, `user_id`, `event_type`, `timestamp`, `device`, and optional `screen`. Silver accepts `click`, `view`, `purchase`, `signup`, and `login` and reads user IDs, session IDs, and metrics from nested `properties`. A generated `screen_view` becomes an invalid Silver record. Generated purchases also fail Silver validation because they lack `properties.amount` and `properties.currency`. A generated click can contribute an event count, but its top-level user ID does not contribute to the distinct user count.
 
-### Running the Event Generator
-
-To print one sample event (this does not publish to Kafka yet):
+To exercise the Gold purchase metrics, publish a Silver-compatible example with a fresh event ID:
 
 ```powershell
-cd event-generator
-python src\generators\event_generator.py
+$event = '{"event_id":"smoke-' + [guid]::NewGuid() + '","event_type":"purchase","timestamp":"' + [DateTime]::UtcNow.ToString('o') + '","properties":{"user_id":"smoke-user","session_id":"smoke-session","amount":12.50,"currency":"USD"}}'
+$event | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:19092 --topic evenements_app
+docker compose logs --tail=100 data-engineering silver-gold
 ```
 
-### Running Bronze, Silver, and Gold
+Use the MinIO console to check the output under the default `datalake` bucket. Allow the streaming jobs time to process the event.
 
-Build and start the Spark streaming jobs after copying `.env.example` to `.env`:
+| Layer | Location | Contents |
+| --- | --- | --- |
+| Bronze | `bronze/events` | Kafka payload and broker coordinates in Parquet, partitioned by ingestion date |
+| Silver | `silver/events` | Normalized Hudi events keyed by event ID. Invalid events retain `is_valid=false` and are keyed by Kafka topic, partition, and offset |
+| Gold | `gold/daily-event-metrics` | Hudi aggregates for valid events by event date, type, and currency, including event counts, distinct users and sessions, purchase counts and amounts, and average view duration |
+
+Gold is rebuilt from the committed Silver snapshot after each Silver batch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`.
+
+## Development Checks
+
+Run the generator's unit tests from the repository root:
 
 ```powershell
-podman compose up --build data-engineering silver-gold
+Push-Location event-generator
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests
+Pop-Location
 ```
 
-The Bronze service reads `evenements_app` and stores the original Kafka payload and
-broker coordinates as partitioned Parquet at `s3a://datalake/bronze/events`. Silver
-reads Bronze Parquet incrementally, parses and normalizes event fields, and upserts
-records into the Hudi table at
-`s3a://datalake/silver/events`.
-Malformed or unsupported events are retained in Silver with `is_valid=false` for
-inspection. After each Silver commit, Gold is rebuilt from the valid Silver snapshot
-and written to `s3a://datalake/gold/daily-event-metrics`. Metrics include event counts,
-unique users and sessions, purchase counts and amounts, and average view duration,
-grouped by event date, event type, and currency. Separate checkpoints under
-`s3a://datalake/checkpoints/` allow Bronze and the Silver/Gold processor to resume
-independently.
+With Ruff installed, run `ruff check .` and `ruff format --check .` from the repository root to match CI.
 
-Both jobs run Spark in local mode on one machine. Spark downloads the pinned connector
-JARs from Maven Central on startup, so the first launch needs internet access. Stop
-each foreground job with `Ctrl+C`.
-
-## Development
-
-### Target stack versions
-
-The initial data-engineering runtime targets the following pinned versions:
-
-| Component | Version / artifact |
-| --- | --- |
-| Kafka broker | `apache/kafka:4.4.0` |
-| Apache Spark image | `apache/spark:3.5.10-scala2.12-java17-python3-ubuntu` |
-| Scala binary version | `2.12` |
-| Spark Structured Streaming Kafka connector | `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.10` |
-| Hadoop S3A connector | `org.apache.hadoop:hadoop-aws:3.3.4` |
-| Apache Hudi | `1.2.1` |
-| Hudi Spark bundle | `org.apache.hudi:hudi-spark3.5-bundle_2.12:1.2.1` |
-
-Spark 3.5.x uses Hadoop 3.3.4 in this runtime; keep `hadoop-aws` on the same version as
-the Hadoop libraries bundled with Spark.
-
-### Generating Events
-
-The event generator can produce synthetic events of various types:
-- `click` - User clicking on a page element
-- `view` - Page view event
-- `purchase` - Purchase transaction
-- `signup` - User signup
-- `login` - User login
-
-### Bronze and Silver consistency
-
-Silver uses the event ID as its Hudi key for valid events and the Kafka topic/partition/
-offset for invalid events. This makes Kafka replays idempotent while preserving malformed
-records. The Bronze layer retains raw payloads and Kafka coordinates so Silver records
-can be traced back to their source messages.
+The runtime uses Kafka 4.4.0 and Spark 3.5.10 with Scala 2.12 and Java 17. The [Spark configuration](data-engineering/conf/spark-defaults.conf) pins the Kafka connector to 3.5.10, Hadoop S3A to 3.3.4, and the Hudi Spark bundle to 1.2.1.
