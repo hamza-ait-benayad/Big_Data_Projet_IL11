@@ -1,0 +1,17 @@
+﻿[tool.ruff]
+line-length = 100
+extend-exclude = [
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+]
+
+[tool.ruff.lint]
+select = [
+    "E4",  # Import errors
+    "E7",  # Statement errors
+    "E9",  # Runtime-related errors
+    "F",   # Pyflakes
+    "I",   # Import sorting
+]

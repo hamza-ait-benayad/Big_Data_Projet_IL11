@@ -1,15 +1,13 @@
 """Kafka consumer for ingesting events."""
 
-from typing import Any
-
 
 def consume_events(topic: str = "events", group_id: str = "ingestion-group"):
     """Consume events from Kafka topic.
-    
+
     Args:
         topic: Kafka topic to consume from.
         group_id: Consumer group ID.
-        
+
     Returns:
         A generator of consumed events.
     """

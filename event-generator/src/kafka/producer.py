@@ -1,16 +1,15 @@
 """Kafka producer for publishing events."""
 
-from typing import Any
 from .event_generator import generate_events_batch
 
 
 def produce_events(num_events: int = 10, topic: str = "events") -> list:
     """Produce a batch of events to Kafka.
-    
+
     Args:
         num_events: Number of events to produce.
         topic: Kafka topic to publish to.
-        
+
     Returns:
         A list of generated events.
     """

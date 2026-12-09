@@ -47,9 +47,7 @@ def start_bronze_ingestion(spark: SparkSession) -> None:
     bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     topic = os.getenv("KAFKA_TOPIC", "evenements_app")
     starting_offsets = os.getenv("KAFKA_STARTING_OFFSETS", "earliest")
-    bronze_path = os.getenv(
-        "BRONZE_PATH", "s3a://datalake/bronze/events"
-    )
+    bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
     checkpoint_path = os.getenv(
         "BRONZE_CHECKPOINT_PATH", "s3a://datalake/checkpoints/kafka-to-bronze"
     )
