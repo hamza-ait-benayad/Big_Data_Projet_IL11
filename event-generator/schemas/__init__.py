@@ -1,0 +1,1 @@
+"""Shared mobile event contract."""

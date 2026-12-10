@@ -1,7 +1,6 @@
 import random
 import uuid
-
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from src.models.event import Event
@@ -68,6 +67,7 @@ class EventGenerator:
                 )
 
         self.rng = random.Random(seed)
+        self._sessions: dict[str, str] = {}
 
     def _resolve_timestamp(
         self,
@@ -100,6 +100,8 @@ class EventGenerator:
         user=None,
         custom_time=None,
         event_type=None,
+        *,
+        session_id: Optional[str] = None,
     ) -> Event:
         """Generate a single event for a user."""
 
@@ -119,7 +121,7 @@ class EventGenerator:
                 weights=self.EVENT_WEIGHTS,
                 k=1,
             )[0]
-        elif event_type not in self.EVENT_TYPES:
+        elif event_type not in Event.VALID_EVENT_TYPES:
             raise ValueError(f"Invalid event type: {event_type}")
 
         # Determine screen
@@ -128,14 +130,29 @@ class EventGenerator:
         # Generate timestamp
         timestamp = self._resolve_timestamp(custom_time)
 
+        user_id = selected_user.user_id
+        if session_id is None:
+            if event_type == "app_open" or user_id not in self._sessions:
+                self._sessions[user_id] = f"session_{uuid.uuid4().hex}"
+            session_id = self._sessions[user_id]
+
+        properties = {}
+        if event_type == "screen_view":
+            properties["duration"] = self.rng.randint(1, 120)
+        elif event_type == "purchase":
+            properties["amount"] = self.rng.randint(99, 20000) / 100
+            properties["currency"] = "USD"
+
         # Create event
         return Event(
             event_id=f"evt_{uuid.uuid4().hex}",
-            user_id=selected_user.user_id,
+            user_id=user_id,
+            session_id=session_id,
             device=selected_user.device,
             event_type=event_type,
             screen=screen,
             timestamp=timestamp,
+            properties=properties or None,
         )
 
     def generate_events_batch(self, size: int = 10) -> list[Event]:
@@ -172,6 +189,7 @@ class EventGenerator:
         current_time = datetime.now(timezone.utc)
 
         events = []
+        session_id = f"session_{uuid.uuid4().hex}"
 
         # First event: app_open
         events.append(
@@ -179,6 +197,7 @@ class EventGenerator:
                 user=selected_user,
                 custom_time=current_time,
                 event_type="app_open",
+                session_id=session_id,
             )
         )
 
@@ -193,6 +212,7 @@ class EventGenerator:
                 self.generate_event(
                     user=selected_user,
                     custom_time=current_time,
+                    session_id=session_id,
                 )
             )
 

@@ -1,14 +1,17 @@
 import json
+import logging
 import os
 import time
-import logging
-from typing import Dict, Any, Optional
+from typing import Optional
+
 from kafka import KafkaProducer
 from kafka.errors import KafkaError, NoBrokersAvailable
 
+from schemas.event_contract import normalize_event_ids, validate_event
+
 
 def json_serializer(value):
-    return json.dumps(value).encode("utf-8")
+    return json.dumps(value, allow_nan=False).encode("utf-8")
 
 
 def key_serializer(key):
@@ -26,10 +29,8 @@ class EventProducer:
     Features over the original:
     - Waits for Kafka readiness with exponential backoff (handles Docker race).
     - Partitions by user_id so a single user's events stay ordered.
-    - Validates payload against required schema fields before sending.
+    - Validates the payload against the shared event schema before sending.
     """
-
-    REQUIRED_FIELDS = {"event_id", "user_id", "event_type", "timestamp", "device"}
 
     def __init__(
         self,
@@ -42,7 +43,7 @@ class EventProducer:
     ):
         self.topic = topic
         if bootstrap_servers is None:
-            bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
+            bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
 
         self.producer = self._connect_with_retry(
             bootstrap_servers=bootstrap_servers,
@@ -92,20 +93,15 @@ class EventProducer:
             f"Could not connect to Kafka after {max_connect_retries} attempts: {last_error}"
         )
 
-    def _validate_payload(self, payload: Dict[str, Any]) -> None:
-        missing = self.REQUIRED_FIELDS - set(payload.keys())
-        if missing:
-            raise ValueError(f"Event payload missing required fields: {missing}")
-
     def send_event(self, event, timeout: float = 10.0) -> None:
         if hasattr(event, "to_dict"):
             payload = event.to_dict()
         else:
             payload = event
 
-        self._validate_payload(payload)
-
-        partition_key = payload.get("user_id")
+        payload = normalize_event_ids(payload)
+        validate_event(payload)
+        partition_key = payload["user_id"]
 
         try:
             future = self.producer.send(

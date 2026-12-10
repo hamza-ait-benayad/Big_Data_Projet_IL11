@@ -2,29 +2,16 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
+
+from schemas.event_contract import event_validator, normalize_event_ids, validate_event
 
 
 class Event:
-    REQUIRED_FIELDS = ["event_id", "user_id", "event_type", "timestamp", "device"]
-    OPTIONAL_FIELDS = ["screen"]
-
-    VALID_EVENT_TYPES = [
-        "app_open",
-        "app_close",
-        "screen_view",
-        "search",
-        "product_view",
-        "add_to_cart",
-        "purchase",
-        "click",
-        "signup",
-        "login",
-        "scroll",
-        "share",
-    ]
-
-    VALID_DEVICES = ["Android", "iOS"]
+    REQUIRED_FIELDS = event_validator().schema["required"]
+    OPTIONAL_FIELDS = ["screen", "properties", "session_id"]
+    VALID_EVENT_TYPES = event_validator().schema["properties"]["event_type"]["enum"]
+    VALID_DEVICES = event_validator().schema["properties"]["device"]["enum"]
 
     def __init__(
         self,
@@ -34,10 +21,23 @@ class Event:
         timestamp: Optional[str] = None,
         device: Optional[str] = None,
         screen: Optional[str] = None,
+        properties: Optional[Dict[str, Any]] = None,
+        *,
+        session_id: Optional[str] = None,
     ):
+        attributes = {"properties": properties}
+        if user_id is not None:
+            attributes["user_id"] = user_id
+        if session_id is not None:
+            attributes["session_id"] = session_id
+        attributes = normalize_event_ids(attributes)
+        user_id = attributes.get("user_id")
+
         self.event_id = event_id or f"evt_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
         self.timestamp = timestamp or datetime.now(timezone.utc).isoformat()
         self.screen = screen
+        self.properties = attributes["properties"]
+        self.session_id = attributes.get("session_id")
 
         if user_id is None or (isinstance(user_id, str) and not user_id.strip()):
             raise ValueError("user_id is required and cannot be empty.")
@@ -59,17 +59,10 @@ class Event:
 
     def is_valid(self) -> bool:
         """Validate the event against the schema requirements."""
-        for field in self.REQUIRED_FIELDS:
-            value = getattr(self, field, None)
-            if value is None or value == "":
-                return False
-
-        if self.device not in self.VALID_DEVICES:
+        try:
+            validate_event(self.to_dict())
+        except ValueError:
             return False
-
-        if self.event_type not in self.VALID_EVENT_TYPES:
-            return False
-
         return True
 
     def to_dict(self) -> Dict[str, Any]:
@@ -82,15 +75,21 @@ class Event:
         }
         if self.screen is not None:
             data["screen"] = self.screen
-        return data
+        if self.session_id is not None:
+            data["session_id"] = self.session_id
+        if self.properties is not None:
+            data["properties"] = self.properties
+        return normalize_event_ids(data)
 
     def to_json(self) -> str:
         """Convert event to JSON string."""
-        return json.dumps(self.to_dict())
+        return json.dumps(self.to_dict(), allow_nan=False)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Event":
         """Create Event from dictionary."""
+        data = normalize_event_ids(data)
+        validate_event(data)
         return cls(
             event_id=data.get("event_id"),
             user_id=data.get("user_id"),
@@ -98,6 +97,8 @@ class Event:
             timestamp=data.get("timestamp"),
             device=data.get("device"),
             screen=data.get("screen"),
+            properties=data.get("properties"),
+            session_id=data.get("session_id"),
         )
 
     @classmethod

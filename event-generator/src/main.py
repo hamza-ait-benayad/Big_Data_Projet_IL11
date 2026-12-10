@@ -1,15 +1,3 @@
-"""Event Generator – main entry point.
-
-Generates realistic mobile analytics events using UserGenerator + EventGenerator
-and streams them to Kafka continuously.
-
-Configuration via environment variables:
-    KAFKA_BOOTSTRAP_SERVERS  – Kafka brokers       (default: kafka:9092)
-    NUM_USERS                – User pool size       (default: 100)
-    EVENTS_PER_SECOND        – Target throughput    (default: 5)
-    TOTAL_EVENTS             – 0 = infinite stream  (default: 0)
-    SEED                     – Reproducibility seed (default: None)
-"""
 
 import os
 import sys
