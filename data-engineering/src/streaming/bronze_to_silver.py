@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import time
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
+    DateType,
     DoubleType,
     IntegerType,
     LongType,
@@ -17,10 +19,9 @@ from pyspark.sql.types import (
 )
 from pyspark.sql.window import Window
 
-from kafka_to_bronze import create_spark_session
+from kafka_to_bronze import bronze_filesystem, create_spark_session
+from schemas.event_contract import event_validator, validated_event_json
 from silver_to_gold import refresh_gold_snapshot
-
-EVENT_TYPES = ("click", "view", "purchase", "signup", "login")
 
 BRONZE_SCHEMA = StructType(
     [
@@ -31,12 +32,15 @@ BRONZE_SCHEMA = StructType(
         StructField("kafka_offset", LongType()),
         StructField("kafka_timestamp", TimestampType()),
         StructField("ingested_at", TimestampType()),
+        StructField("ingestion_date", DateType()),
     ]
 )
 
 EVENT_SCHEMA = StructType(
     [
         StructField("event_id", StringType()),
+        StructField("user_id", StringType()),
+        StructField("session_id", StringType()),
         StructField("event_type", StringType()),
         StructField("timestamp", StringType()),
         StructField(
@@ -61,13 +65,22 @@ EVENT_SCHEMA = StructType(
 
 def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
     """Parse and normalize events while retaining invalid records for audit."""
-    parsed = bronze_batch.withColumn("_event", F.from_json("raw_event", EVENT_SCHEMA))
+    validate_json = F.udf(validated_event_json, StringType())
+    parsed = bronze_batch.withColumn("_validated_json", validate_json("raw_event")).withColumn(
+        "_event",
+        F.from_json(F.coalesce(F.col("_validated_json"), F.col("raw_event")), EVENT_SCHEMA),
+    )
+    event_type = F.lower(F.trim(F.col("_event.event_type")))
     normalized = parsed.select(
         F.trim(F.col("_event.event_id")).alias("event_id"),
-        F.lower(F.trim(F.col("_event.event_type"))).alias("event_type"),
-        F.to_timestamp(F.col("_event.timestamp")).alias("event_timestamp"),
-        F.col("_event.properties.user_id").alias("property_user_id"),
-        F.col("_event.properties.session_id").alias("property_session_id"),
+        F.when(event_type == "screen_view", F.lit("view")).otherwise(event_type).alias("event_type"),
+        F.try_to_timestamp(F.col("_event.timestamp")).alias("event_timestamp"),
+        F.coalesce(F.col("_event.user_id"), F.col("_event.properties.user_id")).alias(
+            "property_user_id"
+        ),
+        F.coalesce(F.col("_event.session_id"), F.col("_event.properties.session_id")).alias(
+            "property_session_id"
+        ),
         F.col("_event.properties.page_url").alias("property_page_url"),
         F.col("_event.properties.element").alias("property_element"),
         F.col("_event.properties.duration").alias("property_duration"),
@@ -83,28 +96,12 @@ def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
         F.col("kafka_timestamp"),
         F.col("ingested_at"),
         F.col("ingestion_date"),
-        F.col("_event").isNotNull().alias("_json_parsed"),
+        F.col("_validated_json").isNotNull().alias("_schema_valid"),
     )
 
-    required_fields_valid = (
-        F.col("_json_parsed")
-        & F.col("event_id").isNotNull()
-        & (F.length("event_id") > 0)
-        & F.col("event_type").isin(*EVENT_TYPES)
-        & F.col("event_timestamp").isNotNull()
-    )
-    purchase_fields_valid = (
-        (F.col("event_type") != "purchase")
-        | (
-            F.col("property_amount").isNotNull()
-            & (F.col("property_amount") >= 0)
-            & F.col("property_currency").isNotNull()
-            & (F.length("property_currency") > 0)
-        )
-    )
     normalized = normalized.withColumn(
         "is_valid",
-        F.coalesce(required_fields_valid & purchase_fields_valid, F.lit(False)),
+        F.col("_schema_valid") & (F.length("event_id") > 0) & F.col("event_timestamp").isNotNull(),
     ).withColumn(
         "event_date",
         F.coalesce(
@@ -123,7 +120,7 @@ def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
             F.col("kafka_offset").cast("string"),
         )
     )
-    return normalized.withColumn("_record_key", record_key).drop("_json_parsed")
+    return normalized.withColumn("_record_key", record_key).drop("_schema_valid")
 
 
 def _hudi_options(
@@ -191,6 +188,7 @@ def process_bronze_batch(
 
 def start_silver_processing(spark: SparkSession) -> None:
     """Consume Bronze Parquet files and maintain the Silver and Gold Hudi tables."""
+    event_validator()
     bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
     checkpoint_path = os.getenv(
         "SILVER_CHECKPOINT_PATH",
@@ -198,6 +196,15 @@ def start_silver_processing(spark: SparkSession) -> None:
     )
     silver_path = os.getenv("SILVER_PATH", "s3a://datalake/silver/events")
     gold_path = os.getenv("GOLD_PATH", "s3a://datalake/gold/daily-event-metrics")
+
+    filesystem, path = bronze_filesystem(spark, bronze_path)
+    timeout = int(os.getenv("BRONZE_PATH_WAIT_SECONDS", "300"))
+    deadline = time.monotonic() + timeout
+    while not filesystem.exists(path):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Bronze output path {bronze_path} did not appear after {timeout}s")
+        time.sleep(min(2, remaining))
 
     bronze_stream = (
         spark.readStream.format("parquet")
