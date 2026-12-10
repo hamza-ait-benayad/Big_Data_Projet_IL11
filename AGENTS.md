@@ -9,8 +9,8 @@
 ## Build and Run Locally
 
 - From the repository root, run `Copy-Item .env.example .env` for initial setup and set local MinIO credentials. Keep `.env` out of Git.
-- Run `docker compose up -d kafka minio-init` to start Kafka and initialize the MinIO bucket. Create the shared topic with `docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic evenements_app`.
-- Run `docker compose up --build data-engineering silver-gold` to build and start the Spark pipeline. The first Spark launch downloads connector JARs. Use `docker compose down` to stop the stack. Podman users can substitute `podman compose`.
+- Run `docker compose up -d --build data-engineering silver-gold` to start Kafka, create the shared topic, initialize MinIO, and launch Spark. The first Spark launch downloads connector JARs. Use `docker compose down` to stop the stack. Podman users can substitute `podman compose`.
+- Build the generator with `docker compose build event-generator` and publish a finite batch with `docker compose run --rm -e TOTAL_EVENTS=25 event-generator`.
 - To publish sample events from the host, run `python -m src.main` from `event-generator/` after installing its requirements and setting `KAFKA_BOOTSTRAP_SERVERS` to `localhost:9092` (or your configured external port). Within Compose, use `kafka:19092`.
 
 ## Coding Style and Checks

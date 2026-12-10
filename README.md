@@ -7,7 +7,7 @@ This project generates synthetic mobile app events, publishes them to Kafka, and
 | Path | Contents |
 | --- | --- |
 | `event-generator/src/` | Synthetic users and events, event models, Kafka producer, and the `src.main` entry point |
-| `event-generator/schemas/` | JSON schema for the generator's Kafka payload |
+| `event-generator/schemas/` | Shared JSON Schema and event validation used by the producer and Silver |
 | `event-generator/tests/` | Python unit tests for the generator, models, producer, and entry point |
 | `data-engineering/src/streaming/` | Kafka-to-Bronze, Bronze-to-Silver, and Silver-to-Gold processing |
 | `data-engineering/src/ingestion/` | Kafka consumer stub |
@@ -27,24 +27,22 @@ If you do not already have a local `.env`, create it with PowerShell:
 Copy-Item .env.example .env
 ```
 
-Set local MinIO credentials in `.env` and keep it out of Git. Start Kafka and initialize the MinIO bucket. Once `docker compose ps` shows that Kafka is healthy, create the shared topic and start the Spark jobs.
+Set local MinIO credentials in `.env` and keep it out of Git. Start the Spark jobs and their dependencies. Compose waits for Kafka to be healthy, creates `evenements_app`, and initializes the MinIO bucket. Bronze creates its output path. Silver waits up to 300 seconds for that path before starting its file stream.
 
 ```powershell
-docker compose up -d kafka minio-init
-docker compose ps
-docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --if-not-exists --topic evenements_app
 docker compose up -d --build data-engineering silver-gold
+docker compose ps -a
 ```
 
 Kafka uses KRaft and is reachable at `localhost:9092` from the host by default, or at `kafka:19092` from other Compose services. The MinIO API is at `http://localhost:9000` and its console is at `http://localhost:9001`.
 
 ### Generate Events
 
-Build the generator and publish a finite batch. The override uses Kafka's internal listener because the current generator service sets `kafka:9092`, which advertises a host address.
+Build the generator and publish a finite batch. The service uses Kafka's internal listener and waits for the topic.
 
 ```powershell
 docker compose build event-generator
-docker compose run --rm --no-deps -e KAFKA_BOOTSTRAP_SERVERS=kafka:19092 -e TOTAL_EVENTS=25 event-generator
+docker compose run --rm -e TOTAL_EVENTS=25 event-generator
 ```
 
 The generator defaults to 100 users and 5 events per second. Set `NUM_USERS` and `EVENTS_PER_SECOND` to change those settings, or set an integer `SEED` to reproduce random choices. `TOTAL_EVENTS=0` runs continuously.
@@ -62,12 +60,12 @@ Pop-Location
 
 ### Check the Pipeline
 
-The [generator schema](event-generator/schemas/event_schema.json) defines a flat payload with `event_id`, `user_id`, `event_type`, `timestamp`, `device`, and optional `screen`. Silver accepts `click`, `view`, `purchase`, `signup`, and `login` and reads user IDs, session IDs, and metrics from nested `properties`. A generated `screen_view` becomes an invalid Silver record. Generated purchases also fail Silver validation because they lack `properties.amount` and `properties.currency`. A generated click can contribute an event count, but its top-level user ID does not contribute to the distinct user count.
+The [shared event schema](event-generator/schemas/event_schema.json) validates Kafka payloads before publishing and again in Silver. Events carry a top-level `user_id` and an optional top-level `session_id`. Screen views require a screen and may include `properties.duration` in seconds. Purchases require a nonnegative `properties.amount` and a three-letter uppercase `properties.currency`. Silver reads nested IDs as a fallback for older payloads and maps `screen_view` to `view` for Gold.
 
 To exercise the Gold purchase metrics, publish a Silver-compatible example with a fresh event ID:
 
 ```powershell
-$event = '{"event_id":"smoke-' + [guid]::NewGuid() + '","event_type":"purchase","timestamp":"' + [DateTime]::UtcNow.ToString('o') + '","properties":{"user_id":"smoke-user","session_id":"smoke-session","amount":12.50,"currency":"USD"}}'
+$event = '{"event_id":"smoke-' + [guid]::NewGuid() + '","user_id":"smoke-user","session_id":"smoke-session","event_type":"purchase","device":"Android","timestamp":"' + [DateTime]::UtcNow.ToString('o') + '","properties":{"amount":12.50,"currency":"USD"}}'
 $event | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:19092 --topic evenements_app
 docker compose logs --tail=100 data-engineering silver-gold
 ```
@@ -80,7 +78,9 @@ Use the MinIO console to check the output under the default `datalake` bucket. A
 | Silver | `silver/events` | Normalized Hudi events keyed by event ID. Invalid events retain `is_valid=false` and are keyed by Kafka topic, partition, and offset |
 | Gold | `gold/daily-event-metrics` | Hudi aggregates for valid events by event date, type, and currency, including event counts, distinct users and sessions, purchase counts and amounts, and average view duration |
 
-Gold is rebuilt from the committed Silver snapshot after each Silver batch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`.
+Gold is rebuilt from the committed Silver snapshot after each Silver batch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`. The named Kafka and MinIO volumes persist across normal stops.
+
+When upgrading an existing stack, the new Kafka volume starts empty unless you migrate the previous broker data. Preserve that data before recreating Kafka if you need to resume an existing Bronze checkpoint. The updated parser applies to incoming Bronze batches. Existing Silver rows are retained as written.
 
 ## Development Checks
 
