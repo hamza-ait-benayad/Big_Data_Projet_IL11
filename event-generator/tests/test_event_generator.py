@@ -91,6 +91,21 @@ class TestGenerateEvent(unittest.TestCase):
             event = self.generator.generate_event(event_type=event_type)
             self.assertIsNone(event.screen)
 
+    def test_analytics_properties_survive_serialization(self):
+        user = self.users[0]
+        view = self.generator.generate_event(user=user, event_type="screen_view")
+        purchase = self.generator.generate_event(user=user, event_type="purchase")
+
+        restored = Event.from_json(purchase.to_json())
+        self.assertEqual(restored.properties, purchase.properties)
+        self.assertEqual(restored.user_id, user.user_id)
+        self.assertNotIn("user_id", purchase.properties)
+        self.assertNotIn("session_id", purchase.properties)
+        self.assertEqual(restored.session_id, view.session_id)
+        self.assertGreater(view.properties["duration"], 0)
+        self.assertGreaterEqual(restored.properties["amount"], 0)
+        self.assertEqual(restored.properties["currency"], "USD")
+
     def test_seed_is_deterministic(self):
         gen_a = EventGenerator(self.users, seed=7)
         gen_b = EventGenerator(self.users, seed=7)
@@ -102,6 +117,11 @@ class TestGenerateEvent(unittest.TestCase):
             [(e.user_id, e.event_type, e.screen) for e in events_a],
             [(e.user_id, e.event_type, e.screen) for e in events_b],
         )
+
+    def test_share_can_be_requested(self):
+        share = self.generator.generate_event(event_type="share")
+        self.assertEqual(share.event_type, "share")
+        self.assertTrue(share.is_valid())
 
 
 class TestBatchesAndSessions(unittest.TestCase):
@@ -125,6 +145,8 @@ class TestBatchesAndSessions(unittest.TestCase):
         self.assertEqual(len(events), 5)
         self.assertEqual(events[0].event_type, "app_open")
         self.assertTrue(all(e.user_id == user.user_id for e in events))
+        self.assertEqual(len({e.session_id for e in events}), 1)
+        self.assertIsNotNone(events[0].session_id)
 
         timestamps = [datetime.fromisoformat(e.timestamp) for e in events]
         for earlier, later in zip(timestamps, timestamps[1:]):

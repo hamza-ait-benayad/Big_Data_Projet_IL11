@@ -39,7 +39,7 @@ class TestEventProducer(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             EventProducer()
         _, kwargs = self.mock_kafka_producer_cls.call_args
-        self.assertEqual(kwargs["bootstrap_servers"], "kafka:9092")
+        self.assertEqual(kwargs["bootstrap_servers"], "kafka:19092")
 
     def test_explicit_bootstrap_overrides_env(self):
         EventProducer(bootstrap_servers="localhost:9092")
@@ -54,6 +54,12 @@ class TestEventProducer(unittest.TestCase):
             "event_type": "purchase",
             "timestamp": "2026-01-01T00:00:00+00:00",
             "device": "Android",
+            "properties": {
+                "user_id": "other_user",
+                "session_id": "session_001",
+                "amount": 5,
+                "currency": "MAD",
+            },
         }
 
         producer.send_event(event)
@@ -61,21 +67,34 @@ class TestEventProducer(unittest.TestCase):
         self.mock_instance.send.assert_called_once_with(
             "evenements_app",
             key="user_001",
-            value=event,
+            value={
+                **event,
+                "session_id": "session_001",
+                "properties": {"amount": 5, "currency": "MAD"},
+            },
         )
+        self.assertEqual(event["properties"]["user_id"], "other_user")
         self.mock_instance.send.return_value.get.assert_called_once()
 
     def test_send_event_accepts_model_objects(self):
         from src.models.event import Event
 
         producer = EventProducer()
-        event = Event(user_id="user_001", event_type="search", device="Android")
+        event = Event(
+            user_id="user_001",
+            event_type="click",
+            device="Android",
+            properties={"user_id": "user_001", "session_id": "session_001"},
+            session_id="session_002",
+        )
+        self.assertEqual(event.to_dict()["properties"], {})
 
         producer.send_event(event)
 
         _, kwargs = self.mock_instance.send.call_args
         self.assertEqual(kwargs["value"]["user_id"], "user_001")
-        self.assertEqual(kwargs["value"]["event_type"], "search")
+        self.assertEqual(kwargs["value"]["event_type"], "click")
+        self.assertEqual(kwargs["value"]["session_id"], "session_002")
         self.assertEqual(kwargs["key"], "user_001")
 
     def test_send_event_validates_required_fields(self):
@@ -84,6 +103,7 @@ class TestEventProducer(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             producer.send_event(incomplete)
+        self.mock_instance.send.assert_not_called()
 
     def test_close_flushes_and_closes(self):
         producer = EventProducer()
