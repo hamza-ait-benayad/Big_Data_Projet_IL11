@@ -1,4 +1,6 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mobile App Event",
   "type": "object",
   "required": [
     "event_id",
@@ -10,15 +12,23 @@
   "properties": {
     "event_id": {
       "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
       "description": "Unique ID per event (useful for deduplication in Silver)"
     },
     "user_id": {
       "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
       "description": "Links events to a user"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
     },
     "event_type": {
       "type": "string",
-      "description": "What happened (e.g. click, screen_view, app_open, purchase, signup, login, scroll, share)"
+      "enum": ["app_open", "screen_view", "click", "purchase", "signup", "login", "scroll", "share"]
     },
     "timestamp": {
       "type": "string",
@@ -32,8 +42,41 @@
     },
     "screen": {
       "type": ["string", "null"],
+      "minLength": 1,
       "description": "Optional, which screen the event happened on"
+    },
+    "properties": {
+      "type": "object",
+      "description": "Optional event attributes used by the analytics pipeline",
+      "properties": {
+        "duration": {"type": "integer", "minimum": 0, "description": "View duration in seconds"},
+        "amount": {"type": "number", "minimum": 0},
+        "currency": {"type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$"}
+      },
+      "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"event_type": {"const": "purchase"}},
+        "required": ["event_type"]
+      },
+      "then": {
+        "required": ["properties"],
+        "properties": {"properties": {"required": ["amount", "currency"]}}
+      }
+    },
+    {
+      "if": {
+        "properties": {"event_type": {"const": "screen_view"}},
+        "required": ["event_type"]
+      },
+      "then": {
+        "required": ["screen"],
+        "properties": {"screen": {"type": "string", "minLength": 1}}
+      }
+    }
+  ],
   "additionalProperties": false
 }
