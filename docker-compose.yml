@@ -21,10 +21,10 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     healthcheck:
       test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:19092", "--list"]
-      interval: 10s
-      timeout: 5s
+      interval: 15s
+      timeout: 20s
       retries: 12
-      start_period: 20s
+      start_period: 45s
 
   kafka-init:
     image: apache/kafka:4.4.0
@@ -146,6 +146,81 @@ services:
     volumes:
       - ./event-generator/schemas:/opt/spark/work-dir/schemas:ro
 
+  analytics-db:
+    profiles: [analytics]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: mobile_analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "analytics", "-d", "mobile_analytics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - analytics_db:/var/lib/postgresql/data
+
+  product-analytics:
+    profiles: [analytics]
+    build:
+      context: ./data-engineering
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      analytics-db:
+        condition: service_healthy
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[2]
+      - --conf
+      - spark.jars.ivy=/opt/spark/analytics-ivy
+      - --conf
+      - spark.sql.shuffle.partitions=8
+      - /opt/spark/work-dir/src/streaming/publish_analytics.py
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      ANALYTICS_GOLD_ROOT: s3a://${MINIO_BUCKET:-datalake}/gold/product-analytics
+      ANALYTICS_JDBC_URL: jdbc:postgresql://analytics-db:5432/mobile_analytics
+      ANALYTICS_DB_USER: analytics
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    volumes:
+      - analytics_ivy:/opt/spark/analytics-ivy
+
+  superset:
+    profiles: [analytics]
+    build: ./analytics-dashboard
+    depends_on:
+      analytics-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SUPERSET_PORT:-8088}:8088"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8088/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 5m
+    environment:
+      SUPERSET_CONFIG_PATH: /app/il11/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    volumes:
+      - superset_home:/app/superset_home
+
 volumes:
   kafka_data:
   minio_data:
+  analytics_db:
+  analytics_ivy:
+  superset_home:

@@ -82,6 +82,62 @@ Gold is rebuilt from the committed Silver snapshot after each Silver batch. Bron
 
 When upgrading an existing stack, the new Kafka volume starts empty unless you migrate the previous broker data. Preserve that data before recreating Kafka if you need to resume an existing Bronze checkpoint. The updated parser applies to incoming Bronze batches. Existing Silver rows are retained as written.
 
+## Product analytics, churn, and Superset
+
+Start Kafka, Bronze, and Silver using the commands above. Set `ANALYTICS_DB_PASSWORD`,
+`SUPERSET_SECRET_KEY`, and `SUPERSET_ADMIN_PASSWORD` in your local `.env`. Generate a random
+Superset secret of at least 32 characters, and keep it stable across restarts so Superset
+can decrypt its saved database credentials.
+
+For a churn and retention demo, publish an optional historical dataset through Kafka.
+It generates 96 days of activity ending yesterday in UTC by default. Reusing the same
+`HISTORY_END_DATE`, `HISTORY_DAYS`, `NUM_USERS`, and `SEED` generates the same event IDs.
+Set an explicit end date to replay a demo across multiple days.
+
+```powershell
+docker compose build event-generator
+docker compose run --rm event-generator python -m src.history
+docker compose logs --tail=50 data-engineering silver-gold
+```
+
+Once Silver has processed the events, build the Gold snapshots, start Superset, and
+provision the dashboard:
+
+```powershell
+docker compose --profile analytics run --rm --build product-analytics
+docker compose --profile analytics up -d --build --wait superset
+docker compose --profile analytics exec superset python /app/il11/provision.py
+```
+
+Sign in as `admin` with `SUPERSET_ADMIN_PASSWORD` and open
+[IL-11 Mobile App Analytics](http://localhost:8088/superset/dashboard/il11-mobile-analytics/).
+The dashboard uses a PostgreSQL copy of the Gold outputs. The Spark job refreshes all
+dashboard tables in a single database transaction, and the Superset datasets keep their
+IDs on refresh. Run `product-analytics` again when new Silver data is ready.
+
+| Output under `gold/product-analytics/` | Definition |
+| --- | --- |
+| `daily_activity`, `monthly_activity` | Distinct active users by UTC day and calendar month. Daily activity also includes event and session counts. |
+| `cohort_retention` | First observed activity defines the cohort. Day 1, 7, and 30 retention use exact-day returns and include only cohorts old enough to qualify. |
+| `screen_views`, `device_activity`, `event_categories` | Daily screen views, active users by device, and event counts by type. For older Silver rows, the job can recover screen and device from the raw event. |
+| `churn_risk` | Estimated probability of 30 days of inactivity for each user active in the preceding 30 days. Scores below one third are low, scores from one third to below two thirds are medium, and scores from two thirds are high. |
+| `churn_evaluation` | Holdout ROC AUC, PR AUC, observed churn rate, cohort sizes, and the saved MLlib model location. |
+
+The churn model uses a chronological split. The latest observed event date anchors
+scoring, the evaluation cutoff is 30 days earlier, and the training cutoff is 60 days
+earlier. Each labeled snapshot uses 30 days of activity for features and the following
+30 days for labels. Churn dashboard tables are empty if Silver has under 90 days of
+history or either labeled split contains a single class. The job still publishes the
+product KPIs. Hudi snapshots are written for outputs with rows. Use complete activity days
+for the churn demo and read the `as_of` date before interpreting a score.
+
+To inspect the published data directly:
+
+```powershell
+docker compose --profile analytics exec analytics-db psql -U analytics -d mobile_analytics -c "SELECT * FROM daily_activity ORDER BY event_date DESC LIMIT 5"
+docker compose --profile analytics exec analytics-db psql -U analytics -d mobile_analytics -c "SELECT * FROM churn_evaluation"
+```
+
 ## Development Checks
 
 Run the generator's unit tests from the repository root:

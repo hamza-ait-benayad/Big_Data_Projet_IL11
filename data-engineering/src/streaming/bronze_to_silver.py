@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 
+from kafka_to_bronze import bronze_filesystem, create_spark_session
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
@@ -18,8 +19,6 @@ from pyspark.sql.types import (
     TimestampType,
 )
 from pyspark.sql.window import Window
-
-from kafka_to_bronze import bronze_filesystem, create_spark_session
 from schemas.event_contract import event_validator, validated_event_json
 from silver_to_gold import refresh_gold_snapshot
 
@@ -73,7 +72,9 @@ def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
     event_type = F.lower(F.trim(F.col("_event.event_type")))
     normalized = parsed.select(
         F.trim(F.col("_event.event_id")).alias("event_id"),
-        F.when(event_type == "screen_view", F.lit("view")).otherwise(event_type).alias("event_type"),
+        F.when(event_type == "screen_view", F.lit("view"))
+        .otherwise(event_type)
+        .alias("event_type"),
         F.try_to_timestamp(F.col("_event.timestamp")).alias("event_timestamp"),
         F.coalesce(F.col("_event.user_id"), F.col("_event.properties.user_id")).alias(
             "property_user_id"
@@ -120,7 +121,12 @@ def normalize_bronze_batch(bronze_batch: DataFrame) -> DataFrame:
             F.col("kafka_offset").cast("string"),
         )
     )
-    return normalized.withColumn("_record_key", record_key).drop("_schema_valid")
+    return (
+        normalized.withColumn("_record_key", record_key)
+        .drop("_schema_valid")
+        .withColumn("device", F.when(F.col("is_valid"), F.get_json_object("raw_event", "$.device")))
+        .withColumn("screen", F.when(F.col("is_valid"), F.get_json_object("raw_event", "$.screen")))
+    )
 
 
 def _hudi_options(
