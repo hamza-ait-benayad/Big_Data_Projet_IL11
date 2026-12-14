@@ -138,6 +138,37 @@ docker compose --profile analytics exec analytics-db psql -U analytics -d mobile
 docker compose --profile analytics exec analytics-db psql -U analytics -d mobile_analytics -c "SELECT * FROM churn_evaluation"
 ```
 
+## Scheduled analytics with Airflow
+
+Start Kafka, Bronze and Silver first and load data as above. Start the local Airflow
+service with the same `.env` and Compose project:
+
+```powershell
+docker compose --profile analytics up -d --build --wait airflow
+docker compose --profile analytics exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
+```
+
+Open [Airflow](http://127.0.0.1:8080) and sign in as `admin` with the generated password.
+Set `AIRFLOW_PORT` in `.env` if the host port is already in use. The local service uses
+Airflow Standalone and persists its metadata, password and logs in the `airflow_home`
+volume. Spark connector downloads are cached separately for Airflow.
+
+The `il11_product_analytics` DAG runs daily at **03:00 UTC**, without backfilling missed
+dates. It checks the Silver Hudi table in MinIO, runs the existing Spark batch, and
+verifies the eight PostgreSQL tables and the published daily activity date. The Spark batch
+also checks that Silver has valid events. A transient task failure gets one retry. Bronze
+and Silver continue streaming independently.
+
+Use **Trigger DAG** in the Airflow UI or trigger it from the repository root:
+
+```powershell
+docker compose --profile analytics exec airflow /opt/airflow-venv/bin/airflow dags trigger il11_product_analytics
+```
+
+After the DAG succeeds, reload the existing Superset dashboard to query the refreshed
+tables. The manual `product-analytics` command remains available. A database lock prevents
+a manual and a scheduled refresh from writing at the same time.
+
 ## Development Checks
 
 Run the generator's unit tests from the repository root:

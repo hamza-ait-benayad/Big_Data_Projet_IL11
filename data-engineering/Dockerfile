@@ -1,4 +1,4 @@
-FROM apache/spark:3.5.10-scala2.12-java17-python3-ubuntu
+FROM apache/spark:3.5.10-scala2.12-java17-python3-ubuntu AS spark-runtime
 
 USER root
 WORKDIR /opt/spark/work-dir
@@ -14,3 +14,19 @@ COPY --chown=spark:spark conf/spark-defaults.conf /opt/spark/conf/spark-defaults
 COPY --chown=spark:spark src/ ./src/
 
 USER spark
+
+FROM spark-runtime AS airflow
+USER root
+ARG AIRFLOW_VERSION=3.1.8
+RUN python3 -m venv /opt/airflow-venv \
+    && /opt/airflow-venv/bin/pip install --no-cache-dir \
+        "apache-airflow==${AIRFLOW_VERSION}" boto3 psycopg2-binary \
+        --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.10.txt" \
+    && install -d -o spark -g spark /opt/airflow
+ENV AIRFLOW_HOME=/opt/airflow
+ENV PATH="/opt/airflow-venv/bin:${PATH}"
+COPY --chown=spark:spark orchestration/ /opt/il11-airflow/dags/
+USER spark
+CMD ["/opt/airflow-venv/bin/airflow", "standalone"]
+
+FROM spark-runtime AS runtime

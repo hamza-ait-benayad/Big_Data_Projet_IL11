@@ -63,7 +63,7 @@ def write_gold(frame: DataFrame, destination: str, name: str, key: str) -> None:
     )
 
 
-def main() -> None:
+def main() -> str:
     logging.basicConfig(level=logging.INFO)
     spark = create_spark_session("publish-product-analytics")
     try:
@@ -117,7 +117,8 @@ def main() -> None:
             connection.close()
     finally:
         spark.stop()
+    return as_of.isoformat()
 
 
 if __name__ == "__main__":
-    main()
+    print(f"ANALYTICS_AS_OF={main()}", flush=True)

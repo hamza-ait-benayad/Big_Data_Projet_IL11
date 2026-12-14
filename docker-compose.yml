@@ -179,7 +179,7 @@ services:
       - --conf
       - spark.sql.shuffle.partitions=8
       - /opt/spark/work-dir/src/streaming/publish_analytics.py
-    environment:
+    environment: &analytics_environment
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
@@ -191,6 +191,45 @@ services:
       ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
     volumes:
       - analytics_ivy:/opt/spark/analytics-ivy
+
+  airflow:
+    profiles: [analytics]
+    build:
+      context: ./data-engineering
+      target: airflow
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      analytics-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    environment:
+      <<: *analytics_environment
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/il11-airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "2"
+      SPARK_LOCAL_IP: 127.0.0.1
+    healthcheck:
+      test:
+        - CMD
+        - /opt/airflow-venv/bin/python
+        - -c
+        - >-
+          import json, sys; from urllib.request import urlopen;
+          health = json.load(urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5));
+          sys.exit(0 if all(health[k]['status'] == 'healthy'
+          for k in ('metadatabase', 'scheduler', 'dag_processor')) else 1)
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 60s
+    volumes:
+      - airflow_home:/opt/airflow
+      - airflow_ivy:/opt/spark/analytics-ivy
 
   superset:
     profiles: [analytics]
@@ -223,4 +262,6 @@ volumes:
   minio_data:
   analytics_db:
   analytics_ivy:
+  airflow_home:
+  airflow_ivy:
   superset_home:
