@@ -2,7 +2,9 @@ services:
   kafka:
     image: apache/kafka:4.4.0
     ports:
-      - "${KAFKA_EXTERNAL_PORT:-9092}:9092"
+      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-9092}:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -16,12 +18,31 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     healthcheck:
       test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:19092", "--list"]
-      interval: 10s
-      timeout: 5s
+      interval: 15s
+      timeout: 20s
       retries: 12
-      start_period: 20s
+      start_period: 45s
+
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command:
+      - --bootstrap-server
+      - kafka:19092
+      - --create
+      - --if-not-exists
+      - --topic
+      - evenements_app
+      - --partitions
+      - "1"
+      - --replication-factor
+      - "1"
 
   minio-data-permissions:
     image: busybox:1.37.0
@@ -32,11 +53,11 @@ services:
     restart: "no"
 
   minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:a297e7c5e7f9f28dc7915cccf952f9a0acda26a1e22f667a502b1c751eee7096
     command: ["server", "/data", "--console-address", ":9001"]
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
@@ -47,7 +68,7 @@ services:
         condition: service_completed_successfully
 
   minio-init:
-    image: cgr.dev/chainguard/minio-client:latest
+    image: cgr.dev/chainguard/minio-client@sha256:89be4271b8d454a6757969f30dd7b3e6a1c28d06cb5a5b8cff819f6d7b717c13
     entrypoint: ["mc"]
     command: ["mb", "--ignore-existing", "local/${MINIO_BUCKET:-datalake}"]
     environment:
@@ -59,23 +80,29 @@ services:
 
   event-generator:
     build: ./event-generator
+    container_name: event-generator
     depends_on:
-      kafka:
-        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      NUM_USERS: 100
+      EVENTS_PER_SECOND: 5
+      TOTAL_EVENTS: 0
 
   data-engineering:
     build:
       context: ./data-engineering
       dockerfile: Dockerfile
     depends_on:
-      kafka:
-        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
-    command:
+    entrypoint:
       - /opt/spark/bin/spark-submit
+    command:
       - --master
       - local[*]
       - --conf
@@ -84,6 +111,7 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       KAFKA_TOPIC: evenements_app
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
@@ -91,5 +119,185 @@ services:
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       BRONZE_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/kafka-to-bronze
 
+  silver:
+    build:
+      context: ./data-engineering
+      dockerfile: Dockerfile
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      data-engineering:
+        condition: service_started
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+    command:
+      - --driver-memory
+      - 2g
+      - --master
+      - local[2]
+      - --conf
+      - spark.sql.shuffle.partitions=4
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - /opt/spark/work-dir/src/streaming/bronze_to_silver.py
+    environment:
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      SILVER_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/bronze-to-silver
+    volumes:
+      - ./event-generator/schemas:/opt/spark/work-dir/schemas:ro
+
+  gold-refresh:
+    profiles: [gold]
+    build:
+      context: ./data-engineering
+      dockerfile: Dockerfile
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+    command:
+      - --driver-memory
+      - 2g
+      - --master
+      - local[2]
+      - --conf
+      - spark.sql.shuffle.partitions=4
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - /opt/spark/work-dir/src/streaming/silver_to_gold.py
+    environment:
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      GOLD_PATH: s3a://${MINIO_BUCKET:-datalake}/gold/daily-event-metrics
+
+  analytics-db:
+    profiles: [analytics]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: mobile_analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "analytics", "-d", "mobile_analytics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - analytics_db:/var/lib/postgresql/data
+
+  product-analytics:
+    profiles: [analytics]
+    build:
+      context: ./data-engineering
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      analytics-db:
+        condition: service_healthy
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+    command:
+      - --master
+      - local[2]
+      - --conf
+      - spark.jars.ivy=/opt/spark/analytics-ivy
+      - --conf
+      - spark.sql.shuffle.partitions=8
+      - /opt/spark/work-dir/src/streaming/publish_analytics.py
+    environment: &analytics_environment
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      ANALYTICS_GOLD_ROOT: s3a://${MINIO_BUCKET:-datalake}/gold/product-analytics
+      ANALYTICS_JDBC_URL: jdbc:postgresql://analytics-db:5432/mobile_analytics
+      ANALYTICS_DB_USER: analytics
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    volumes:
+      - analytics_ivy:/opt/spark/analytics-ivy
+
+  airflow:
+    profiles: [analytics]
+    build:
+      context: ./data-engineering
+      target: airflow
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      analytics-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    environment:
+      <<: *analytics_environment
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/il11-airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "2"
+      SPARK_LOCAL_IP: 127.0.0.1
+    healthcheck:
+      test:
+        - CMD
+        - /opt/airflow-venv/bin/python
+        - -c
+        - >-
+          import json, sys; from urllib.request import urlopen;
+          health = json.load(urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5));
+          sys.exit(0 if all(health[k]['status'] == 'healthy'
+          for k in ('metadatabase', 'scheduler', 'dag_processor')) else 1)
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 60s
+    volumes:
+      - airflow_home:/opt/airflow
+      - airflow_ivy:/opt/spark/analytics-ivy
+
+  superset:
+    profiles: [analytics]
+    build: ./analytics-dashboard
+    depends_on:
+      analytics-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SUPERSET_PORT:-8088}:8088"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8088/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 5m
+    environment:
+      SUPERSET_CONFIG_PATH: /app/il11/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:-}
+    volumes:
+      - superset_home:/app/superset_home
+
 volumes:
+  kafka_data:
   minio_data:
+  analytics_db:
+  analytics_ivy:
+  airflow_home:
+  airflow_ivy:
+  superset_home:

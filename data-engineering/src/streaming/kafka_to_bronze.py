@@ -20,7 +20,7 @@ def _required_env(name: str) -> str:
     return value
 
 
-def create_spark_session() -> SparkSession:
+def create_spark_session(app_name: str = "kafka-to-bronze") -> SparkSession:
     """Build a Spark session configured to access MinIO through S3A."""
     endpoint = _required_env("MINIO_ENDPOINT")
     access_key = _required_env("MINIO_ACCESS_KEY")
@@ -28,7 +28,7 @@ def create_spark_session() -> SparkSession:
     ssl_enabled = os.getenv("MINIO_SECURE", "false").lower() == "true"
 
     return (
-        SparkSession.builder.appName("kafka-to-bronze")
+        SparkSession.builder.appName(app_name)
         .config("spark.hadoop.fs.s3a.endpoint", endpoint)
         .config("spark.hadoop.fs.s3a.access.key", access_key)
         .config("spark.hadoop.fs.s3a.secret.key", secret_key)
@@ -42,15 +42,24 @@ def create_spark_session() -> SparkSession:
     )
 
 
+def bronze_filesystem(spark: SparkSession, bronze_path: str):
+    """Resolve the Bronze path with Spark's S3A configuration."""
+    path = spark._jvm.org.apache.hadoop.fs.Path(bronze_path)
+    return path.getFileSystem(spark._jsc.hadoopConfiguration()), path
+
+
 def start_bronze_ingestion(spark: SparkSession) -> None:
     """Stream raw Kafka records to partitioned Parquet files in MinIO."""
-    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
+    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:19092")
     topic = os.getenv("KAFKA_TOPIC", "evenements_app")
     starting_offsets = os.getenv("KAFKA_STARTING_OFFSETS", "earliest")
     bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
     checkpoint_path = os.getenv(
         "BRONZE_CHECKPOINT_PATH", "s3a://datalake/checkpoints/kafka-to-bronze"
     )
+    filesystem, path = bronze_filesystem(spark, bronze_path)
+    if not filesystem.mkdirs(path):
+        raise RuntimeError(f"Could not initialize Bronze output path {bronze_path}")
 
     kafka_records = (
         spark.readStream.format("kafka")
