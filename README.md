@@ -99,6 +99,22 @@ Use the MinIO console to check the output under the default `datalake` bucket.
 | Silver | `silver/events` | Normalized Hudi events keyed by event ID. Invalid events retain `is_valid=false` and are keyed by Kafka topic, partition, and offset |
 | Gold | `gold/daily-event-metrics` | Hudi aggregates for valid events by event date, type, and currency, including event counts, distinct users and sessions, purchase counts and amounts, and average view duration |
 
+To display the schema and a few recent rows from each layer, first build and start the streaming services, publish events, and wait for Silver to commit them. Refresh Gold as described above if it should include those events. Keep the Silver container running for the preview; on a memory-limited machine, stop Kafka and Bronze first:
+
+```powershell
+docker compose up -d --build data-engineering silver
+docker compose stop --timeout 90 data-engineering kafka
+docker compose exec -T silver /opt/spark/bin/spark-submit `
+  --driver-memory 1g `
+  --master "local[1]" `
+  --conf spark.sql.shuffle.partitions=2 `
+  --conf spark.jars.ivy=/tmp/.ivy2 `
+  /opt/spark/work-dir/src/streaming/preview_layer.py `
+  --layer all --limit 5
+```
+
+The preview reads Bronze as Parquet and Silver/Gold through Hudi, so it displays the current table snapshots rather than manually combining old Parquet versions. If Silver was stopped for a Gold refresh, restart it with `docker compose start silver` before running the preview. Restart Kafka and Bronze with `docker compose up -d data-engineering` if the streams should continue afterward.
+
 Gold is rebuilt from the committed Silver snapshot when `gold-refresh` runs; it is no longer recomputed for every Silver microbatch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`. The named Kafka and MinIO volumes persist across normal stops.
 
 When upgrading an existing stack, the new Kafka volume starts empty unless you migrate the previous broker data. Preserve that data before recreating Kafka if you need to resume an existing Bronze checkpoint. The updated parser applies to incoming Bronze batches. Existing Silver rows are retained as written.
