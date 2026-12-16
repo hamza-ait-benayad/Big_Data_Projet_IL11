@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+
+from kafka_to_bronze import create_spark_session
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -21,12 +24,13 @@ def build_daily_metrics(silver_snapshot: DataFrame) -> DataFrame:
             F.count(F.lit(1)).alias("event_count"),
             F.countDistinct("property_user_id").alias("unique_users"),
             F.countDistinct("property_session_id").alias("unique_sessions"),
+            F.sum(F.when(F.col("event_type") == "purchase", F.lit(1)).otherwise(F.lit(0))).alias(
+                "purchase_count"
+            ),
             F.sum(
-                F.when(F.col("event_type") == "purchase", F.lit(1)).otherwise(F.lit(0))
-            ).alias("purchase_count"),
-            F.sum(
-                F.when(F.col("event_type") == "purchase", F.col("property_amount"))
-                .otherwise(F.lit(0.0))
+                F.when(F.col("event_type") == "purchase", F.col("property_amount")).otherwise(
+                    F.lit(0.0)
+                )
             ).alias("purchase_amount"),
             F.avg(
                 F.when(
@@ -82,3 +86,18 @@ def refresh_gold_snapshot(
         "hoodie.datasource.write.hive_style_partitioning": "true",
     }
     metrics.write.format("hudi").options(**options).mode("append").save(gold_path)
+
+
+def main() -> None:
+    """Refresh the Gold snapshot once from the latest committed Silver table."""
+    silver_path = os.getenv("SILVER_PATH", "s3a://datalake/silver/events")
+    gold_path = os.getenv("GOLD_PATH", "s3a://datalake/gold/daily-event-metrics")
+    spark = create_spark_session("silver-to-gold")
+    try:
+        refresh_gold_snapshot(spark, silver_path, gold_path)
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -27,10 +27,10 @@ If you do not already have a local `.env`, create it with PowerShell:
 Copy-Item .env.example .env
 ```
 
-Set local MinIO credentials in `.env` and keep it out of Git. Start the Spark jobs and their dependencies. Compose waits for Kafka to be healthy, creates `evenements_app`, and initializes the MinIO bucket. Bronze creates its output path. Silver waits up to 300 seconds for that path before starting its file stream.
+Set local MinIO credentials in `.env` and keep it out of Git. Start the streaming jobs and their dependencies. Compose waits for Kafka to be healthy, creates `evenements_app`, and initializes the MinIO bucket. Bronze creates its output path. Silver waits up to 300 seconds for that path before starting its file stream. Gold is refreshed separately from the latest committed Silver snapshot.
 
 ```powershell
-docker compose up -d --build data-engineering silver-gold
+docker compose up -d --build data-engineering silver
 docker compose ps -a
 ```
 
@@ -46,6 +46,14 @@ docker compose run --rm -e TOTAL_EVENTS=25 event-generator
 ```
 
 The generator defaults to 100 users and 5 events per second. Set `NUM_USERS` and `EVENTS_PER_SECOND` to change those settings, or set an integer `SEED` to reproduce random choices. `TOTAL_EVENTS=0` runs continuously.
+
+For a capped local scale check, publish at most 1,000 events:
+
+```powershell
+docker compose run --rm -e TOTAL_EVENTS=1000 event-generator
+```
+
+At the default rate, generating 1,000 events takes about 3 minutes and 20 seconds.
 
 For a host run, use Python 3.11 to match the generator container. Run these commands from the repository root and substitute your configured port if you changed `KAFKA_EXTERNAL_PORT`:
 
@@ -67,10 +75,23 @@ To exercise the Gold purchase metrics, publish a Silver-compatible example with 
 ```powershell
 $event = '{"event_id":"smoke-' + [guid]::NewGuid() + '","user_id":"smoke-user","session_id":"smoke-session","event_type":"purchase","device":"Android","timestamp":"' + [DateTime]::UtcNow.ToString('o') + '","properties":{"amount":12.50,"currency":"USD"}}'
 $event | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:19092 --topic evenements_app
-docker compose logs --tail=100 data-engineering silver-gold
+docker compose logs --tail=100 data-engineering silver
 ```
 
-Use the MinIO console to check the output under the default `datalake` bucket. Allow the streaming jobs time to process the event.
+Allow Bronze and Silver time to process the event. Then refresh Gold once from the committed Silver snapshot:
+
+```powershell
+docker compose --profile gold run --rm --build gold-refresh
+```
+
+On a memory-limited machine, stop the streaming consumers after they have caught up before running the Gold refresh:
+
+```powershell
+docker compose stop --timeout 90 data-engineering kafka silver
+docker compose --profile gold run --rm --build gold-refresh
+```
+
+Use the MinIO console to check the output under the default `datalake` bucket.
 
 | Layer | Location | Contents |
 | --- | --- | --- |
@@ -78,7 +99,23 @@ Use the MinIO console to check the output under the default `datalake` bucket. A
 | Silver | `silver/events` | Normalized Hudi events keyed by event ID. Invalid events retain `is_valid=false` and are keyed by Kafka topic, partition, and offset |
 | Gold | `gold/daily-event-metrics` | Hudi aggregates for valid events by event date, type, and currency, including event counts, distinct users and sessions, purchase counts and amounts, and average view duration |
 
-Gold is rebuilt from the committed Silver snapshot after each Silver batch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`. The named Kafka and MinIO volumes persist across normal stops.
+To display the schema and a few recent rows from each layer, first build and start the streaming services, publish events, and wait for Silver to commit them. Refresh Gold as described above if it should include those events. Keep the Silver container running for the preview; on a memory-limited machine, stop Kafka and Bronze first:
+
+```powershell
+docker compose up -d --build data-engineering silver
+docker compose stop --timeout 90 data-engineering kafka
+docker compose exec -T silver /opt/spark/bin/spark-submit `
+  --driver-memory 1g `
+  --master "local[1]" `
+  --conf spark.sql.shuffle.partitions=2 `
+  --conf spark.jars.ivy=/tmp/.ivy2 `
+  /opt/spark/work-dir/src/streaming/preview_layer.py `
+  --layer all --limit 5
+```
+
+The preview reads Bronze as Parquet and Silver/Gold through Hudi, so it displays the current table snapshots rather than manually combining old Parquet versions. If Silver was stopped for a Gold refresh, restart it with `docker compose start silver` before running the preview. Restart Kafka and Bronze with `docker compose up -d data-engineering` if the streams should continue afterward.
+
+Gold is rebuilt from the committed Silver snapshot when `gold-refresh` runs; it is no longer recomputed for every Silver microbatch. Bronze and Silver keep separate streaming checkpoints under `checkpoints/`. Stop the stack with `docker compose down`. The named Kafka and MinIO volumes persist across normal stops.
 
 When upgrading an existing stack, the new Kafka volume starts empty unless you migrate the previous broker data. Preserve that data before recreating Kafka if you need to resume an existing Bronze checkpoint. The updated parser applies to incoming Bronze batches. Existing Silver rows are retained as written.
 
@@ -97,7 +134,7 @@ Set an explicit end date to replay a demo across multiple days.
 ```powershell
 docker compose build event-generator
 docker compose run --rm event-generator python -m src.history
-docker compose logs --tail=50 data-engineering silver-gold
+docker compose logs --tail=50 data-engineering silver
 ```
 
 Once Silver has processed the events, build the Gold snapshots, start Superset, and
