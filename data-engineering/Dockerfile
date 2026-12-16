@@ -2,6 +2,20 @@ FROM apache/spark:3.5.10-scala2.12-java17-python3-ubuntu AS spark-runtime
 
 USER root
 WORKDIR /opt/spark/work-dir
+RUN curl -fsSL \
+    https://archive.apache.org/dist/spark/spark-3.5.10/spark-3.5.10-bin-hadoop3.tgz \
+    -o /tmp/spark-3.5.10-bin-hadoop3.tgz \
+    && echo "45b47b81e28e78ec9604f42615e9dd751f5bfad83cce7e5400d11409bd5425a86748e996496981284312c5f75697606c85c75bca7c7aa09a692b6d4594353e88  /tmp/spark-3.5.10-bin-hadoop3.tgz" \
+    | sha512sum --check \
+    && mkdir -p /tmp/spark-dist \
+    && tar -xzf /tmp/spark-3.5.10-bin-hadoop3.tgz --strip-components=1 \
+    -C /tmp/spark-dist \
+    spark-3.5.10-bin-hadoop3/jars \
+    spark-3.5.10-bin-hadoop3/python \
+    && cp -a /tmp/spark-dist/jars/. /opt/spark/jars/ \
+    && cp -a /tmp/spark-dist/python/. /opt/spark/python/ \
+    && chown -R spark:spark /opt/spark/jars /opt/spark/python \
+    && rm -rf /tmp/spark-3.5.10-bin-hadoop3.tgz /tmp/spark-dist
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3-venv \
     && rm -rf /var/lib/apt/lists/* \

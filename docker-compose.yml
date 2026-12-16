@@ -100,8 +100,9 @@ services:
         condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
-    command:
+    entrypoint:
       - /opt/spark/bin/spark-submit
+    command:
       - --master
       - local[*]
       - --conf
@@ -110,6 +111,7 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       KAFKA_TOPIC: evenements_app
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
@@ -117,7 +119,7 @@ services:
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       BRONZE_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/kafka-to-bronze
 
-  silver-gold:
+  silver:
     build:
       context: ./data-engineering
       dockerfile: Dockerfile
@@ -126,25 +128,58 @@ services:
         condition: service_completed_successfully
       data-engineering:
         condition: service_started
-    command:
+    entrypoint:
       - /opt/spark/bin/spark-submit
+    command:
+      - --driver-memory
+      - 2g
       - --master
-      - local[*]
+      - local[2]
+      - --conf
+      - spark.sql.shuffle.partitions=4
       - --conf
       - spark.jars.ivy=/tmp/.ivy2
       - /opt/spark/work-dir/src/streaming/bronze_to_silver.py
     environment:
-      PYTHONPATH: /opt/spark/work-dir
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
       MINIO_SECURE: "false"
       BRONZE_PATH: s3a://${MINIO_BUCKET:-datalake}/bronze/events
       SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
-      GOLD_PATH: s3a://${MINIO_BUCKET:-datalake}/gold/daily-event-metrics
       SILVER_CHECKPOINT_PATH: s3a://${MINIO_BUCKET:-datalake}/checkpoints/bronze-to-silver
     volumes:
       - ./event-generator/schemas:/opt/spark/work-dir/schemas:ro
+
+  gold-refresh:
+    profiles: [gold]
+    build:
+      context: ./data-engineering
+      dockerfile: Dockerfile
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+    command:
+      - --driver-memory
+      - 2g
+      - --master
+      - local[2]
+      - --conf
+      - spark.sql.shuffle.partitions=4
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - /opt/spark/work-dir/src/streaming/silver_to_gold.py
+    environment:
+      PYTHONPATH: /opt/spark/work-dir:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?Copy .env.example to .env first}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Copy .env.example to .env first}
+      MINIO_SECURE: "false"
+      SILVER_PATH: s3a://${MINIO_BUCKET:-datalake}/silver/events
+      GOLD_PATH: s3a://${MINIO_BUCKET:-datalake}/gold/daily-event-metrics
 
   analytics-db:
     profiles: [analytics]
@@ -170,8 +205,9 @@ services:
         condition: service_completed_successfully
       analytics-db:
         condition: service_healthy
-    command:
+    entrypoint:
       - /opt/spark/bin/spark-submit
+    command:
       - --master
       - local[2]
       - --conf

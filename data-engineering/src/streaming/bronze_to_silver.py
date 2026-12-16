@@ -20,7 +20,6 @@ from pyspark.sql.types import (
 )
 from pyspark.sql.window import Window
 from schemas.event_contract import event_validator, validated_event_json
-from silver_to_gold import refresh_gold_snapshot
 
 BRONZE_SCHEMA = StructType(
     [
@@ -183,17 +182,14 @@ def _write_silver_batch(
 def process_bronze_batch(
     bronze_batch: DataFrame,
     _batch_id: int,
-    spark: SparkSession,
     silver_path: str,
-    gold_path: str,
 ) -> None:
-    """Upsert one Bronze microbatch, then refresh Gold from committed Silver."""
+    """Upsert one Bronze microbatch into Silver."""
     _write_silver_batch(bronze_batch, silver_path)
-    refresh_gold_snapshot(spark, silver_path, gold_path)
 
 
 def start_silver_processing(spark: SparkSession) -> None:
-    """Consume Bronze Parquet files and maintain the Silver and Gold Hudi tables."""
+    """Consume Bronze Parquet files and maintain the Silver Hudi table."""
     event_validator()
     bronze_path = os.getenv("BRONZE_PATH", "s3a://datalake/bronze/events")
     checkpoint_path = os.getenv(
@@ -201,7 +197,6 @@ def start_silver_processing(spark: SparkSession) -> None:
         "s3a://datalake/checkpoints/bronze-to-silver",
     )
     silver_path = os.getenv("SILVER_PATH", "s3a://datalake/silver/events")
-    gold_path = os.getenv("GOLD_PATH", "s3a://datalake/gold/daily-event-metrics")
 
     filesystem, path = bronze_filesystem(spark, bronze_path)
     timeout = int(os.getenv("BRONZE_PATH_WAIT_SECONDS", "300"))
@@ -224,9 +219,7 @@ def start_silver_processing(spark: SparkSession) -> None:
             lambda batch, batch_id: process_bronze_batch(
                 batch,
                 batch_id,
-                spark,
                 silver_path,
-                gold_path,
             )
         )
         .option("checkpointLocation", checkpoint_path)
